@@ -98,6 +98,12 @@ available_setting = {
     "kling_mcp_server_url": "https://klingai.com/mcp",
     "kling_mcp_redirect_port": 3344,
     "kling_mcp_max_tool_rounds": 20,
+    # 即梦画布 CLI（由 SeedDream / SeedDance 飞书菜单按用户启用）
+    "dreamina_cli_path": "",
+    "dreamina_cli_profile": "default",
+    "dreamina_cli_region": "cn",
+    "dreamina_cli_command_timeout": 120,
+    "dreamina_cli_wait_timeout": 620,
     # Unreal Engine MCP（连接本机 Unreal 编辑器内置的 Streamable HTTP 服务，编辑器需先启动）
     "unreal_mcp_enabled": False,
     "unreal_mcp_url": "http://127.0.0.1:8000/mcp",

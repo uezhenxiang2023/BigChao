@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from bot.mcp.provider import MCPProvider, safe_conf_get, serialize_mcp_result
 from bot.mcp.providers.blender import BlenderProvider
+from bot.mcp.providers.dreamina import DreaminaProvider
 from bot.mcp.providers.kling import KlingProvider
 from bot.mcp.providers.unreal import UnrealProvider
 from bot.mcp.providers.script_breakdown import ScriptBreakdownProvider
@@ -149,6 +150,7 @@ class MCPHub:
     def __init__(self, providers: Optional[List[MCPProvider]] = None):
         self.providers: List[MCPProvider] = providers or [
             BlenderProvider(),
+            DreaminaProvider(),
             KlingProvider(),
             UnrealProvider(),
             ScriptBreakdownProvider(),

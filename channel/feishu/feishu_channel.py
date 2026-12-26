@@ -36,6 +36,9 @@ from lark_oapi.adapter.flask import *
 
 @singleton
 class FeiShuChanel(ChatChannel):
+    _dreamina_auth_lock = threading.Lock()
+    _dreamina_auth_pending = set()
+
     def __init__(self, session_id=None):
         super().__init__()
         self.app_id = conf().get('feishu_app_id')
@@ -209,6 +212,110 @@ class FeiShuChanel(ChatChannel):
             open_id,
         )
 
+    def _ensure_dreamina_cli_enabled(self, open_id: str, button_name: str) -> None:
+        """Both SeedDream and SeedDance buttons activate the same CLI backend."""
+        model_state.enable_dreamina_cli(open_id)
+        from bot.dreamina.dreamina_cli_client import (
+            DreaminaCliClient,
+            extract_challenge,
+            invocation_id,
+            safe_error_message,
+        )
+
+        client = DreaminaCliClient()
+        if not client.is_installed():
+            self.send_text(
+                "[INFO]\n即梦创作入口已切换，但当前应用环境找不到 dreamina-canvas CLI。"
+                "请在运行应用的系统用户环境安装 CLI，或配置 dreamina_cli_path。",
+                open_id,
+            )
+            logger.warning("[Lark] Dreamina CLI missing, requester=%s, button=%s", open_id, button_name)
+            return
+
+        with self._dreamina_auth_lock:
+            login_pending = client.profile in self._dreamina_auth_pending
+        if login_pending:
+            self.send_text(
+                "[INFO]\n即梦创作入口已开启，账号授权正在等待完成。授权完成后直接发送画图或视频需求即可。",
+                open_id,
+            )
+            return
+
+        with self._dreamina_auth_lock:
+            already_pending = client.profile in self._dreamina_auth_pending
+            if not already_pending:
+                self._dreamina_auth_pending.add(client.profile)
+        if already_pending:
+            self.send_text(
+                "[INFO]\n即梦创作入口已开启，CLI 状态检查或账号授权正在进行。",
+                open_id,
+            )
+            return
+
+        self.send_text(
+            "[INFO]\n即梦创作入口已开启，正在检查 CLI 账号状态。图片或视频将由 Doubao 根据提示词自动选择。",
+            open_id,
+        )
+
+        def check_and_wait_for_authorization():
+            try:
+                account = client.auth_account()
+                if not account.is_error:
+                    self.send_text(
+                        "[INFO]\n即梦账号已就绪。现在可以直接发送画图或视频需求。",
+                        open_id,
+                    )
+                    logger.info("[Lark] Dreamina CLI enabled, requester=%s, button=%s", open_id, button_name)
+                    return
+
+                login = client.auth_login()
+                challenge = extract_challenge(login.payload)
+                if login.is_error or not challenge.get("device_code") or not challenge.get("authorization_url"):
+                    detail = safe_error_message(login.payload if login.payload else account.payload)
+                    self.send_text(
+                        "[INFO]\n即梦创作入口已开启，但 CLI 授权暂不可用。"
+                        f"请稍后重试；排查信息：{detail}",
+                        open_id,
+                    )
+                    logger.warning(
+                        "[Lark] Dreamina CLI login could not start, requester=%s, invocation_id=%s",
+                        open_id,
+                        invocation_id(login.payload),
+                    )
+                    return
+
+                auth_lines = [
+                    "[INFO]",
+                    "请完成一次即梦账号授权：",
+                    challenge["authorization_url"],
+                ]
+                if challenge.get("user_code"):
+                    auth_lines.append(f"授权码：{challenge['user_code']}")
+                auth_lines.append("完成后应用会自动继续；授权期间无需重复点击按钮。")
+                self.send_text("\n".join(auth_lines), open_id)
+
+                result = client.auth_wait(challenge["device_code"], timeout="5m")
+                if result.is_error:
+                    message = "即梦账号授权未完成。请点击 SeedDream 或 SeedDance 再试一次。"
+                    call_id = invocation_id(result.payload)
+                    if call_id:
+                        message += f"\n排查编号：{call_id}"
+                else:
+                    message = "即梦账号授权完成。现在可以直接发送画图或视频需求，Doubao 会按提示词选择对应工具。"
+                self.send_text(f"[INFO]\n{message}", open_id)
+            except Exception:
+                logger.exception("[Lark] Dreamina CLI auth wait failed, requester=%s", open_id)
+                self.send_text("[INFO]\n即梦账号授权等待失败，请重新点击 SeedDream 或 SeedDance。", open_id)
+            finally:
+                with self._dreamina_auth_lock:
+                    self._dreamina_auth_pending.discard(client.profile)
+
+        threading.Thread(
+            target=check_and_wait_for_authorization,
+            name="DreaminaCliAuthCheck",
+            daemon=True,
+        ).start()
+
     def do_p2_application_bot_menu_v6(self, data: lark.application.v6.P2ApplicationBotMenuV6) -> None:
         event_key = data.event.event_key
         open_id = data.event.operator.operator_id.open_id
@@ -233,6 +340,11 @@ class FeiShuChanel(ChatChannel):
             event_key,
             open_id,
         )
+        if event_key in {
+            "KlingImage", "GPTImage", "NanoBanana", "GrokImage", "LumaImage",
+            "KlingVideo", "Veo", "GrokVideo", "LumaVideo",
+        }:
+            model_state.disable_dreamina_cli(open_id)
         if event_key == 'Generation':
             model_state.toggle_image_mode(open_id, event_key)
             self.send_text(f"[INFO]\n图片模式已切换为：生成新图模式", open_id)
@@ -264,9 +376,7 @@ class FeiShuChanel(ChatChannel):
         elif event_key == 'breakdowning':
             self.breakdown(open_id)
         elif event_key == 'SeedDream':
-            model_state.toggle_image_model(open_id, const.DOUBAO_SEEDREAM_55)
-            self.send_text(f"[INFO]\n图片模型已切换为：{const.DOUBAO_SEEDREAM_55}", open_id)
-            logger.info(f'[Lark] switch image model to {const.DOUBAO_SEEDREAM_55.upper()}, requester={open_id}')
+            self._ensure_dreamina_cli_enabled(open_id, event_key)
         elif event_key == 'KlingImage':
             was_enabled = bool(conf().get("kling_mcp_enabled", False))
             self._ensure_kling_mcp_enabled(
@@ -291,9 +401,7 @@ class FeiShuChanel(ChatChannel):
             self.send_text(f"[INFO]\n图片模型已切换为：{const.UNI_1}", open_id)
             logger.info(f'[Lark] switch image model to {const.UNI_1.upper()}, requester={open_id}')
         elif event_key == 'SeedDance':
-            model_state.toggle_video_model(open_id, const.DOUBAO_SEEDANCE_20)
-            self.send_text(f"[INFO]\n视频模型已切换为：{const.DOUBAO_SEEDANCE_20}", open_id)
-            logger.info(f'[Lark] switch video model to {const.DOUBAO_SEEDANCE_20.upper()}, requester={open_id}')
+            self._ensure_dreamina_cli_enabled(open_id, event_key)
         elif event_key == 'KlingVideo':
             model_state.toggle_video_model(open_id, const.KLING_4)
             logger.info(f'[Lark] switch video model to {const.KLING_4.upper()}, requester={open_id}')
@@ -774,17 +882,20 @@ class FeiShuChanel(ChatChannel):
             if reply_text and reply_text.strip():
                 self.send_text(reply_text, receiver)
                 logger.info("[Lark_%s] sendMsg=%s, receiver=%s", video_model_id, reply_text, receiver)
-            file_name = self.extract_image_filename(video_url)
-            logger.debug(f"[Lark_{video_model_id}] start download video, video_url={video_url}")
-            video_res = requests.get(video_url, stream=True)
-            video_storage = io.BytesIO()
-            size = 0
-            for block in video_res.iter_content(1024):
-                size += len(block)
-                video_storage.write(block)
-            logger.info(f"[Lark_{video_model_id}] download video success, size={size}, video_url={video_url}")
-            video_storage.seek(0)
-            video_path = self.save_media_file(receiver, video_storage, file_name)
+            if isinstance(video_url, str) and os.path.isfile(video_url):
+                video_path = video_url
+            else:
+                file_name = self.extract_image_filename(video_url)
+                logger.debug(f"[Lark_{video_model_id}] start download video, video_url={video_url}")
+                video_res = requests.get(video_url, stream=True)
+                video_storage = io.BytesIO()
+                size = 0
+                for block in video_res.iter_content(1024):
+                    size += len(block)
+                    video_storage.write(block)
+                logger.info(f"[Lark_{video_model_id}] download video success, size={size}, video_url={video_url}")
+                video_storage.seek(0)
+                video_path = self.save_media_file(receiver, video_storage, file_name)
             self.send_video(video_duration, video_path, receiver)
             logger.info("[Lark_{}] sendVideo url={}, receiver={}".format(video_model_id, video_path, receiver))
     

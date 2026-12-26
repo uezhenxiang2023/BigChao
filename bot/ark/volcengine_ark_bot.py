@@ -81,6 +81,23 @@ class VolcengineArkBot(Bot):
 
             media_contents = []
             kling_mcp_enabled = conf().get("kling_mcp_enabled", False)
+            dreamina_cli_enabled = model_state.is_dreamina_cli_enabled(session_id)
+            dreamina_reference_media = []
+            if dreamina_cli_enabled:
+                for image_cache_item in (quoted_image_cache, image_cache):
+                    if not image_cache_item:
+                        continue
+                    paths = image_cache_item.get("path", [])
+                    if isinstance(paths, str):
+                        paths = [paths]
+                    dreamina_reference_media.extend(
+                        {"type": "image", "path": path}
+                        for path in paths
+                        if path
+                    )
+                for video_cache_item in (video_cache or {}).get("files", []):
+                    if isinstance(video_cache_item, dict) and video_cache_item.get("path"):
+                        dreamina_reference_media.append({"type": "video", "path": video_cache_item["path"]})
             if quoted_file_cache:
                 quoted_file_contents = self._build_file_contents(quoted_file_cache)
                 if quoted_file_contents:
@@ -147,7 +164,11 @@ class VolcengineArkBot(Bot):
                 file_info = None
                 if has_mcp:
                     response, media_info, file_info = asyncio.run(
-                        self._create_response_with_mcp(session, response_query)
+                        self._create_response_with_mcp(
+                            session,
+                            response_query,
+                            reference_media=dreamina_reference_media,
+                        )
                     )
                 else:
                     response = self._create_response(session, response_query)
@@ -181,6 +202,7 @@ class VolcengineArkBot(Bot):
                     from bot.mcp.hub import MCPHub
 
                     images = (media_info.get("image_urls") or []) + (media_info.get("image_paths") or [])
+                    source_model = media_info.get("source_model", "Kling MCP")
                     injected = 0
                     for image_url in media_info.get("image_urls") or []:
                         try:
@@ -189,7 +211,7 @@ class VolcengineArkBot(Bot):
                                 session_id,
                                 "image",
                                 "",
-                                "Kling MCP",
+                                source_model,
                                 mime_type=mime_type,
                                 remote_url=image_url,
                             )
@@ -205,14 +227,18 @@ class VolcengineArkBot(Bot):
                                 session_id,
                                 "image",
                                 image_data,
-                                "Kling MCP",
+                                source_model,
                                 mime_type=mime_type,
                             )
                             injected += 1
                         except Exception:
                             logger.exception("[%s] Kling image block could not be added to session history", self.Model_ID)
-                    logger.info("[%s] Kling images added to session history: count=%d", self.Model_ID, injected)
+                    logger.info("[%s] %s images added to session history: count=%d", self.Model_ID, source_model, injected)
                     clean_reply = MCPHub.strip_media_links(reply_text).strip()
+                    if source_model == "Dreamina Canvas" and media_info.get("project_url"):
+                        canvas_link = f"画布：{media_info['project_url']}"
+                        if media_info["project_url"] not in clean_reply:
+                            clean_reply = f"{clean_reply}\n\n{canvas_link}".strip()
                     if clean_reply:
                         logger.info("[%s] Kling 图片结果已捕获，文本说明为 %d 字符", self.Model_ID, len(clean_reply))
                         return Reply(
@@ -226,11 +252,27 @@ class VolcengineArkBot(Bot):
                     session.pending_video_url = media_info["video_url"]
                     logger.info(f"[{self.Model_ID}] queued generated video for next Responses request")
                     clean_reply = MCPHub.strip_media_links(reply_text)
+                    if media_info.get("project_url") and media_info["project_url"] not in clean_reply:
+                        clean_reply = f"{clean_reply}\n\n画布：{media_info['project_url']}".strip()
                     return Reply(
                         ReplyType.VIDEO_URL,
                         (
                             media_info.get("duration", 5),
                             media_info["video_url"],
+                            clean_reply,
+                        ),
+                    )
+                if media_info and media_info.get("video_path"):
+                    from bot.mcp.hub import MCPHub
+
+                    clean_reply = MCPHub.strip_media_links(reply_text)
+                    if media_info.get("project_url") and media_info["project_url"] not in clean_reply:
+                        clean_reply = f"{clean_reply}\n\n画布：{media_info['project_url']}".strip()
+                    return Reply(
+                        ReplyType.VIDEO_URL,
+                        (
+                            media_info.get("duration", 5),
+                            media_info["video_path"],
                             clean_reply,
                         ),
                     )
@@ -304,12 +346,13 @@ class VolcengineArkBot(Bot):
         request_kwargs.pop("previous_response_id", None)
         return self.client.responses.create(**request_kwargs)
 
-    async def _create_response_with_mcp(self, session, current_query):
+    async def _create_response_with_mcp(self, session, current_query, reference_media=None):
         from bot.mcp.hub import mcp_hub
 
         context = {
             "session_id": getattr(session, "session_id", None),
             "messages": getattr(session, "messages", []),
+            "reference_media": reference_media or [],
         }
 
         async with mcp_hub.session(session_id=context["session_id"], context=context) as mcp:
@@ -328,6 +371,16 @@ class VolcengineArkBot(Bot):
             ]
 
             instructions = mcp.instructions or None
+            if context["reference_media"]:
+                reference_lines = [
+                    "\n\n[本轮可导入的本地参考素材]",
+                    "素材序号从 0 开始；选择 dreamina 工具的 reference_indexes 时严格使用这些序号。",
+                ]
+                reference_lines.extend(
+                    f"{index}: {item.get('type', 'image')}"
+                    for index, item in enumerate(context["reference_media"])
+                )
+                instructions = (instructions or "") + "\n".join(reference_lines)
             max_rounds = mcp.max_tool_rounds
 
             # 初始请求：复用 _create_response 的入参构建逻辑（含 previous_response_id 续传）

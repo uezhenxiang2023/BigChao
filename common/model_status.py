@@ -18,7 +18,8 @@ class UserModelState:
                 'text_to_voice': conf().get('text_to_voice'),
                 'text_to_video': conf().get('text_to_video'),
                 'video_mode': conf().get('video_mode', 'FirstLast'),
-                'watermark': conf().get('watermark', True)
+                'watermark': conf().get('watermark', True),
+                'dreamina_cli_enabled': False,
             }
         return self._model_states[user_id]
     
@@ -111,6 +112,20 @@ class UserModelState:
     def get_watermark(self, user_id):
             """获取用户视频/图片模型的水印状态"""
             return self.__get_model_state__(user_id)['watermark']
+
+    def enable_dreamina_cli(self, user_id):
+        """将用户的图片与视频创作入口统一切换为即梦画布 CLI。"""
+        self.__get_model_state__(user_id)['dreamina_cli_enabled'] = True
+        return True
+
+    def is_dreamina_cli_enabled(self, user_id):
+        """检查用户是否已启用即梦画布 CLI 创作入口。"""
+        return bool(self.__get_model_state__(user_id).get('dreamina_cli_enabled', False))
+
+    def disable_dreamina_cli(self, user_id):
+        """用户选择其他生成后端时退出即梦画布 CLI 入口。"""
+        self.__get_model_state__(user_id)['dreamina_cli_enabled'] = False
+        return False
     
     def clear_model_state(self, user_id):
         """清除用户状态"""
