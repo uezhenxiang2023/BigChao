@@ -2,6 +2,7 @@
 qrcode
 
 # Feishu webhook runtime
+ngrok
 flask
 
 # win系统，用waitress取代gunicorn

@@ -202,9 +202,20 @@ python3 app.py                                    # windows环境下该命令通
 ```json
 {
   "channel_type": "feishu",
-  "feishu_websocket": false
+  "feishu_websocket": false,
+  "ngrok_domain": "你的-ngrok-域名"
 }
 ```
+
+应用默认会通过 ngrok Python SDK 自动建立到本机 `feishu_webhook_port` 的隧道，并在退出时关闭隧道。飞书 Webhook 将该端口用于回调；其他通道在 `media_store_provider` 为 `local` 时会在该端口提供临时媒体文件服务，让模型或外部服务能读取媒体链接。先停止单独运行的 ngrok 进程，并在启动应用的同一个终端设置 ngrok authtoken：
+
+```bash
+export NGROK_AUTHTOKEN="你的 ngrok authtoken"
+```
+
+`ngrok_domain` 是 Feishu 回调和 `media_public_base_url` 共用的域名。程序会从 `ngrok_domain` 建立隧道，并将实际隧道 URL 同步到 `media_public_base_url`，供各通道的媒体链接使用。留空时 ngrok 会分配地址。需要关闭自动隧道时，可设置环境变量 `NGROK_ENABLED=false`。使用 TOS 媒体存储的非飞书通道不需要 ngrok 媒体隧道。
+
+启动日志会打印公网地址。请确保飞书 Webhook 模式下，飞书开放平台的事件订阅请求地址设置为该地址（根路径 `/`）。SDK 不会替应用修改飞书开放平台里的订阅配置。`feishu_websocket` 设为 `true` 时不需要 ngrok 接收事件；若本地媒体存储启用，仍会为媒体链接启动隧道。
 
 建议使用 `gunicorn` 托管 `app.py` 暴露的 WSGI 应用，而不是直接运行 Flask 开发服务器。
 

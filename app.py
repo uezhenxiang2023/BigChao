@@ -92,6 +92,7 @@ def create_wsgi_application():
     if not is_feishu_webhook_mode():
         return None
     channel = create_channel(const.FEISHU)
+    channel.start_ngrok_tunnel()
     return channel.app
 
 
@@ -106,6 +107,15 @@ def run():
             logger.info("Feishu webhook mode detected, please start with gunicorn app:application")
             logger.info("For local breakpoint debugging, set DEBUG_FEISHU_WEBHOOK=1 and run python app.py")
             return
+
+        if not is_feishu_webhook_mode(channel_name) and conf().get("ngrok_enabled", True):
+            if str(conf().get("media_store_provider", "local") or "local").strip().lower() == "local":
+                from common.ngrok_tunnel import start_ngrok_tunnel
+                from common.tmp_media_server import start_tmp_media_server
+
+                media_port = conf().get("feishu_webhook_port", 7777)
+                if start_tmp_media_server(media_port):
+                    start_ngrok_tunnel(media_port)
 
         channel.startup()
     except Exception as e:

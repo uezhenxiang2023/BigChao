@@ -51,6 +51,7 @@ class FeiShuChanel(ChatChannel):
         self.app.route("/", methods=["POST"])(self.handle_webhook_event)
         self.app.route("/tmp_media/<path:relative_path>", methods=["GET"])(self.serve_tmp_media)
         self.webhook_port = conf().get('feishu_webhook_port')
+        self._feishu_callback_url_logged = False
         # Register event handler.
         self.event_handler = (
             lark.EventDispatcherHandler.builder(self.CLIENT_ENCRYPT_KEY, self.CLIENT_VERIFICATION_TOKEN)
@@ -340,7 +341,16 @@ class FeiShuChanel(ChatChannel):
         except Exception as e:
             logger.error(f"[Lark]Error handling webhook event: {str(e)}")
             return {"[Lark]error": str(e)}, 500
-    
+
+    def start_ngrok_tunnel(self):
+        from common.ngrok_tunnel import start_ngrok_tunnel
+
+        public_url = start_ngrok_tunnel(self.webhook_port)
+        if public_url and self.websocket is not True and not self._feishu_callback_url_logged:
+            logger.info("[Lark] configure this public URL as the Feishu event callback URL: %s/", public_url)
+            self._feishu_callback_url_logged = True
+        return public_url
+
     def search(self, toUserName) -> None:
         """
         This function handles the search menu
@@ -434,6 +444,7 @@ class FeiShuChanel(ChatChannel):
             self.wsClient.start()
         else:
             # 使用webhook模式，通过本地服务器接收飞书事件
+            self.start_ngrok_tunnel()
             logger.info(f"Starting webhook server on port {self.webhook_port}")
             self.app.run(
                 host='0.0.0.0',  # 允许外部访问
