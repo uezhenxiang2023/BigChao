@@ -181,6 +181,34 @@ class FeiShuChanel(ChatChannel):
                 )"""
     # Register event handler to handle bot menu.
     # https://open.feishu.cn/document/client-docs/bot-v3/events/menu
+    def _ensure_kling_mcp_enabled(self, open_id: str, status_message: str, already_enabled: bool = False) -> None:
+        """Enable Kling MCP idempotently and start OAuth only when needed."""
+        conf()["kling_mcp_enabled"] = True
+        from bot.kling.kling_mcp_auth import trigger_kling_auth_if_needed
+
+        def send_auth_msg(url: str):
+            prefix = f"{status_message}\n" if status_message else ""
+            msg = (
+                f"[INFO]\n{prefix}可灵 MCP 服务已开启，等待账号授权。\n\n"
+                f"【可灵 MCP 授权】请点击以下链接完成可灵账号授权：\n{url}\n\n"
+                "💡 温馨提示：可灵官方授权页暂未适配手机端，请直接在电脑端浏览器中打开上述链接完成授权（只需在电脑端授权一次即可永久生效）。"
+            )
+            self.send_text(msg, open_id)
+
+        needs_auth = trigger_kling_auth_if_needed(
+            open_browser=False,
+            notify_channel_fn=send_auth_msg,
+        )
+        if not needs_auth:
+            state_text = "已保持开启" if already_enabled else "已开启"
+            prefix = f"{status_message}\n" if status_message else ""
+            self.send_text(f"[INFO]\n{prefix}可灵 MCP 服务{state_text}。", open_id)
+        logger.info(
+            "[Lark] Kling MCP ensured enabled, was_enabled=%s, requester=%s",
+            already_enabled,
+            open_id,
+        )
+
     def do_p2_application_bot_menu_v6(self, data: lark.application.v6.P2ApplicationBotMenuV6) -> None:
         event_key = data.event.event_key
         open_id = data.event.operator.operator_id.open_id
@@ -240,9 +268,12 @@ class FeiShuChanel(ChatChannel):
             self.send_text(f"[INFO]\n图片模型已切换为：{const.DOUBAO_SEEDREAM_55}", open_id)
             logger.info(f'[Lark] switch image model to {const.DOUBAO_SEEDREAM_55.upper()}, requester={open_id}')
         elif event_key == 'KlingImage':
-            model_state.toggle_image_model(open_id, const.KLING_V3_OMNI)
-            self.send_text(f"[INFO]\n图片模型已切换为：{const.KLING_V3_OMNI}", open_id)
-            logger.info(f'[Lark] switch image model to {const.KLING_V3_OMNI.upper().upper()}, requester={open_id}')
+            was_enabled = bool(conf().get("kling_mcp_enabled", False))
+            self._ensure_kling_mcp_enabled(
+                open_id,
+                "",
+                already_enabled=was_enabled,
+            )
         elif event_key == 'GPTImage':
             model_state.toggle_image_model(open_id, const.GPT_IMAGE_2)
             self.send_text(f"[INFO]\n图片模型已切换为：{const.GPT_IMAGE_2}", open_id)
@@ -270,22 +301,11 @@ class FeiShuChanel(ChatChannel):
             conf()["kling_mcp_enabled"] = kling_mcp_enabled
             if kling_mcp_enabled:
                 logger.info(f'[Lark] enable Kling MCP, requester={open_id}')
-                from bot.kling.kling_mcp_auth import trigger_kling_auth_if_needed
-
-                def send_auth_msg(url: str):
-                    msg = (
-                        "[INFO]\n可灵 MCP 服务已开启\n\n"
-                        f"【可灵 MCP 授权】请点击以下链接完成可灵账号授权：\n{url}\n\n"
-                        "💡 温馨提示：可灵官方授权页暂未适配手机端，请直接在电脑端浏览器中打开上述链接完成授权（只需在电脑端授权一次即可永久生效）。"
-                    )
-                    self.send_text(msg, open_id)
-
-                needs_auth = trigger_kling_auth_if_needed(
-                    open_browser=False,
-                    notify_channel_fn=send_auth_msg
+                self._ensure_kling_mcp_enabled(
+                    open_id,
+                    f"视频模型已切换为：{const.KLING_4}",
+                    already_enabled=False,
                 )
-                if not needs_auth:
-                    self.send_text("[INFO]\n可灵 MCP 服务已开启", open_id)
             else:
                 self.send_text("[INFO]\n可灵 MCP 服务已关闭", open_id)
                 logger.info(f'[Lark] disable Kling MCP, requester={open_id}')
@@ -664,22 +684,21 @@ class FeiShuChanel(ChatChannel):
                     logger.info("[Lark_CLAUDE] sendMsg={}, receiver={}".format(reply_content, receiver))
             else:
                 # 下载图片
-                file_name = self.extract_image_filename(response)
-                logger.debug(f"[Lark] start download image, img_url={response}")
-                pic_res = requests.get(response, stream=True)
-                image_storage = io.BytesIO()
-                size = 0
-                for block in pic_res.iter_content(1024):
-                    size += len(block)
-                    image_storage.write(block)
-                logger.info(f"[Lark] download image success, size={size}, img_url={response}")
-                image_storage.seek(0)
                 user_dir = get_response_dir(conf().get("channel_type", "feishu"), receiver)
-                image_path = user_dir + file_name
-                with open(image_path, 'wb') as f:
-                    f.write(image_storage.read())
-                self.send_image(image_path, toUserName=receiver, source_url=response)
-                logger.info("[Lark] sendImage url={}, receiver={}".format(response, receiver))
+                if isinstance(response, str) and os.path.isfile(response):
+                    image_path = response
+                else:
+                    file_name = self.extract_image_filename(response)
+                    logger.debug("[Lark] start download Kling/image URL, host-only URL omitted from logs")
+                    pic_res = requests.get(response, stream=True, timeout=(10, 60))
+                    pic_res.raise_for_status()
+                    image_path = user_dir + file_name
+                    with open(image_path, 'wb') as f:
+                        for block in pic_res.iter_content(64 * 1024):
+                            if block:
+                                f.write(block)
+                self.send_image(image_path, toUserName=receiver, source_url=response if isinstance(response, str) and response.startswith("http") else None)
+                logger.info("[Lark] sendImage completed, receiver={}".format(receiver))
         elif reply.type == ReplyType.IMAGE:  # 从文件读取图片
             image_model_id = self._get_current_image_model_id(receiver)
             response = reply.content
@@ -860,6 +879,8 @@ class FeiShuChanel(ChatChannel):
         image_key = self.create_image(reply_content)
         if not image_key:
             logger.error("[Lark] create image failed, image_path={}, receiver={}".format(reply_content, toUserName))
+            if source_url:
+                self.send_text("图片已生成，但飞书图片上传失败，先给你下载链接：\n" + source_url, toUserName)
             return
         content = json.dumps(
             {

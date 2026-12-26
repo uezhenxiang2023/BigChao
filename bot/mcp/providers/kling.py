@@ -79,32 +79,46 @@ class KlingProvider(MCPProvider):
         is_error = bool(getattr(raw_result, "is_error", getattr(raw_result, "isError", False)))
         serialized = KlingMCPClient.serialize_result(raw_result)
 
-        video_url, cover_url = KlingMCPClient.extract_video_info(serialized)
+        media = KlingMCPClient.extract_media_info(serialized)
+        video_url, cover_url = media.get("video_url"), media.get("cover_url")
         duration = arguments.get("duration", state.get("_kling_generation_duration", 5))
 
-        if video_url:
-            state["captured_video"] = {
+        if video_url or media.get("image_urls") or media.get("image_paths"):
+            captured = {
                 "video_url": video_url,
                 "cover_url": cover_url,
+                "image_urls": media.get("image_urls", []),
+                "image_paths": media.get("image_paths", []),
                 "duration": duration,
             }
+            state["captured_media"] = captured
+            if video_url:
+                state["captured_video"] = captured
             state["_kling_pending_generation_id"] = None
-            logger.info(f"[KlingMCP] 捕获到可灵生成视频: {video_url}")
+            logger.info(
+                "[KlingMCP] 捕获生成结果: videos=%s, image_urls=%s, image_blocks=%s",
+                int(bool(video_url)), len(captured["image_urls"]), len(captured["image_paths"]),
+            )
 
-        if tool_name in KlingMCPClient.GENERATION_TOOLS and not video_url:
-            gen_id = KlingMCPClient.extract_generation_id(serialized) or KlingMCPClient.extract_generation_id(arguments)
+        if tool_name in KlingMCPClient.GENERATION_TOOLS and not state.get("captured_media"):
+            # Generation IDs must come from the tool result; model names and input
+            # arguments are not task IDs.
+            gen_id = KlingMCPClient.extract_generation_id(serialized)
             if gen_id:
                 state["_kling_pending_generation_id"] = gen_id
                 state["_kling_generation_duration"] = duration
                 logger.info(f"[KlingMCP] 追踪到可灵异步任务 generationId={gen_id}")
+            else:
+                logger.warning("[KlingMCP] 生成工具结果未包含可识别的 generationId: tool=%s", tool_name)
 
         if tool_name == "query_tasks":
-            if not video_url and not state.get("_kling_pending_generation_id"):
-                gen_id = KlingMCPClient.extract_generation_id(arguments)
-                if gen_id:
-                    state["_kling_pending_generation_id"] = gen_id
-                    logger.info(f"[KlingMCP] 从 query_tasks 入参恢复任务 generationId={gen_id}")
-            if video_url:
+            # The ID passed to query_tasks is authoritative. This also corrects
+            # stale/incorrect IDs captured from a generation tool's textual output.
+            gen_id = KlingMCPClient.extract_generation_id(arguments)
+            if gen_id and not (video_url or media.get("image_urls") or media.get("image_paths")):
+                state["_kling_pending_generation_id"] = gen_id
+                logger.info("[KlingMCP] 以 query_tasks 入参更新待轮询任务 ID: %s", gen_id)
+            if video_url or media.get("image_urls") or media.get("image_paths"):
                 state["_kling_pending_generation_id"] = None
 
         return serialized, is_error
@@ -116,14 +130,16 @@ class KlingProvider(MCPProvider):
         context: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         gen_id = state.get("_kling_pending_generation_id")
-        captured = state.get("captured_video")
+        captured = state.get("captured_media") or state.get("captured_video")
         if gen_id and not captured and hasattr(connection, "poll_task"):
             logger.info(f"[KlingMCP] 模型已结束工具调用，启动底层代码强制轮询未完成任务: {gen_id}")
             duration = state.get("_kling_generation_duration", 5)
-            polled_video = await connection.poll_task(gen_id, duration=duration)
-            if polled_video:
-                state["captured_video"] = polled_video
-                return polled_video
+            polled_media = await connection.poll_task(gen_id, duration=duration)
+            if polled_media:
+                state["captured_media"] = polled_media
+                if polled_media.get("video_url"):
+                    state["captured_video"] = polled_media
+                return polled_media
         return captured
 
     @property

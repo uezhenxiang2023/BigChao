@@ -6,7 +6,9 @@ Bytedance volcengine_ark bot
 """
 
 import asyncio
+import base64
 import json
+import mimetypes
 import os
 import time
 
@@ -141,10 +143,10 @@ class VolcengineArkBot(Bot):
                     or mcp_hub.has_any_enabled(session_id)
                 )
 
-                video_info = None
+                media_info = None
                 file_info = None
                 if has_mcp:
-                    response, video_info, file_info = asyncio.run(
+                    response, media_info, file_info = asyncio.run(
                         self._create_response_with_mcp(session, response_query)
                     )
                 else:
@@ -175,17 +177,60 @@ class VolcengineArkBot(Bot):
             logger.info(f"[{self.Model_ID}] reply={reply_text}, requester={session_id}")
             self.sessions.session_reply(reply_text, session_id, total_tokens)
             if self.use_responses_api and self.model not in const.DOUBAO_BOT_LIST:
-                if video_info and video_info.get("video_url"):
+                if media_info and (media_info.get("image_urls") or media_info.get("image_paths")):
                     from bot.mcp.hub import MCPHub
 
-                    session.pending_video_url = video_info["video_url"]
+                    images = (media_info.get("image_urls") or []) + (media_info.get("image_paths") or [])
+                    injected = 0
+                    for image_url in media_info.get("image_urls") or []:
+                        try:
+                            mime_type = mimetypes.guess_type(image_url.partition("?")[0])[0] or "image/png"
+                            self.sessions.session_inject_media(
+                                session_id,
+                                "image",
+                                "",
+                                "Kling MCP",
+                                mime_type=mime_type,
+                                remote_url=image_url,
+                            )
+                            injected += 1
+                        except Exception:
+                            logger.exception("[%s] Kling image URL could not be added to session history", self.Model_ID)
+                    for image_path in media_info.get("image_paths") or []:
+                        try:
+                            with open(image_path, "rb") as image_file:
+                                image_data = base64.b64encode(image_file.read()).decode("ascii")
+                            mime_type = mimetypes.guess_type(image_path)[0] or "image/jpeg"
+                            self.sessions.session_inject_media(
+                                session_id,
+                                "image",
+                                image_data,
+                                "Kling MCP",
+                                mime_type=mime_type,
+                            )
+                            injected += 1
+                        except Exception:
+                            logger.exception("[%s] Kling image block could not be added to session history", self.Model_ID)
+                    logger.info("[%s] Kling images added to session history: count=%d", self.Model_ID, injected)
+                    clean_reply = MCPHub.strip_media_links(reply_text).strip()
+                    if clean_reply:
+                        logger.info("[%s] Kling 图片结果已捕获，文本说明为 %d 字符", self.Model_ID, len(clean_reply))
+                        return Reply(
+                            ReplyType.IMAGE_URL,
+                            {"images": images, "text": clean_reply},
+                        )
+                    return Reply(ReplyType.IMAGE_URL, images)
+                if media_info and media_info.get("video_url"):
+                    from bot.mcp.hub import MCPHub
+
+                    session.pending_video_url = media_info["video_url"]
                     logger.info(f"[{self.Model_ID}] queued generated video for next Responses request")
                     clean_reply = MCPHub.strip_media_links(reply_text)
                     return Reply(
                         ReplyType.VIDEO_URL,
                         (
-                            video_info.get("duration", 5),
-                            video_info["video_url"],
+                            media_info.get("duration", 5),
+                            media_info["video_url"],
                             clean_reply,
                         ),
                     )

@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import re
+import tempfile
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -56,13 +58,10 @@ class KlingMCPConnection:
             try:
                 result = await self.call_tool("query_tasks", arguments)
                 result_text = KlingMCPClient.serialize_result(result)
-                video_url, cover_url = KlingMCPClient.extract_video_info(result_text)
-                if video_url:
-                    return {
-                        "video_url": video_url,
-                        "cover_url": cover_url,
-                        "duration": duration,
-                    }
+                media = KlingMCPClient.extract_media_info(result_text)
+                if media.get("video_url") or media.get("image_urls") or media.get("image_paths"):
+                    media["duration"] = duration
+                    return media
 
                 if any(
                     status in result_text.lower()
@@ -89,6 +88,15 @@ class KlingMCPClient:
         "text_to_image",
         "image_to_image",
     })
+
+    @staticmethod
+    def _valid_generation_id(candidate: Any) -> bool:
+        return (
+            isinstance(candidate, str)
+            and len(candidate) >= 10
+            and re.fullmatch(r"[A-Za-z0-9_-]+", candidate) is not None
+            and not candidate.lower().startswith(("kling-image-", "kling-video-"))
+        )
 
     def __init__(self, server_url: Optional[str] = None):
         self.server_url = server_url or conf().get("kling_mcp_server_url") or "https://klingai.com/mcp"
@@ -152,6 +160,63 @@ class KlingMCPClient:
         )
 
     @staticmethod
+    def extract_media_info(result_text_or_obj: Any) -> Dict[str, Any]:
+        """Extract generated image/video URLs and image blocks from an MCP result."""
+        text = result_text_or_obj if isinstance(result_text_or_obj, str) else json.dumps(
+            result_text_or_obj, ensure_ascii=False, default=str
+        )
+        video_url, cover_url = KlingMCPClient.extract_video_info(text)
+        image_urls = []
+        for match in re.findall(r'https?://[^\s"\'<>]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s"\'<>]*)?', text, re.I):
+            clean = match.rstrip(").,;]")
+            if clean not in image_urls:
+                image_urls.append(clean)
+
+        # MCP may return image content as a base64 image block instead of a URL.
+        image_paths = []
+        try:
+            payload = json.loads(text)
+        except (TypeError, ValueError):
+            payload = None
+
+        def walk(value):
+            if isinstance(value, dict):
+                mime = value.get("mimeType") or value.get("mime_type")
+                data = value.get("data")
+                if isinstance(mime, str) and mime.startswith("image/") and isinstance(data, str):
+                    import base64
+                    suffix = "." + (mime.split("/", 1)[1].split(";", 1)[0] or "png")
+                    try:
+                        raw = base64.b64decode(data, validate=True)
+                        fd, path = tempfile.mkstemp(prefix="kling_result_", suffix=suffix)
+                        with os.fdopen(fd, "wb") as image_file:
+                            image_file.write(raw)
+                        image_paths.append(path)
+                    except (ValueError, OSError):
+                        logger.exception("[KlingMCP] 无法保存 MCP 返回的图片数据块")
+                for key, child in value.items():
+                    normalized_key = str(key).lower().replace("-", "_")
+                    if normalized_key in {"image_url", "image_urls", "image", "images", "result_url"}:
+                        candidates = child if isinstance(child, list) else [child]
+                        for candidate in candidates:
+                            if isinstance(candidate, str) and candidate.startswith("https://") and candidate not in image_urls:
+                                image_urls.append(candidate.rstrip(").,;]"))
+                    walk(child)
+            elif isinstance(value, list):
+                for child in value:
+                    walk(child)
+            elif isinstance(value, str) and value[:1] in ("{", "["):
+                try:
+                    walk(json.loads(value))
+                except ValueError:
+                    pass
+
+        if payload is not None:
+            walk(payload)
+        return {"video_url": video_url, "cover_url": cover_url,
+                "image_urls": image_urls, "image_paths": image_paths}
+
+    @staticmethod
     def extract_generation_id(value: Any) -> Optional[str]:
         if isinstance(value, dict):
             for key in (
@@ -159,7 +224,7 @@ class KlingMCPClient:
                 "taskId", "task_id", "taskIds", "task_ids",
             ):
                 candidate = value.get(key)
-                if isinstance(candidate, str) and len(candidate) >= 10:
+                if KlingMCPClient._valid_generation_id(candidate):
                     return candidate
                 if isinstance(candidate, (list, tuple)):
                     candidate_id = KlingMCPClient.extract_generation_id(candidate)
@@ -177,13 +242,14 @@ class KlingMCPClient:
                     return candidate_id
             return None
         if isinstance(value, str):
-            if re.fullmatch(r"[A-Za-z0-9_-]{10,}", value):
+            if KlingMCPClient._valid_generation_id(value):
                 return value
             match = re.search(
                 r'(?:generationIds?|generation_ids?|taskIds?|task_ids?|任务ID)["\s:：`]*["`]?([A-Za-z0-9_-]{10,})',
                 value,
             )
-            return match.group(1) if match else None
+            candidate = match.group(1) if match else None
+            return candidate if KlingMCPClient._valid_generation_id(candidate) else None
         return None
 
     @staticmethod

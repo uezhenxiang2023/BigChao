@@ -91,10 +91,11 @@ class SessionManager(object):
 
         :param session_id:   目标会话 ID
         :param media_type:   'image' | 'video'
-        :param data:         base64 编码字符串，或视频链接 URL
+        :param data:         base64 编码字符串；可用 remote_url 直接传入图片/视频 URL
         :param source_model: 生成来源，如 const.KLING_V3_OMNI
         :param mime_type:    如 'image/jpeg' 'video/mp4'，None 时自动推断
         :param fps:          视频抽帧频率，取值范围 [0.2, 5]，仅 video 时生效，默认 1
+        :param remote_url:   远程媒体 URL；image/video 都支持
         """
         session = self.build_session(session_id)
 
@@ -115,7 +116,7 @@ class SessionManager(object):
             media_content = {
                 "type": "image_url",
                 "image_url": {
-                    "url": f"data:{mime_type};base64,{data}"
+                    "url": remote_url or f"data:{mime_type};base64,{data}"
                 }
             }
 

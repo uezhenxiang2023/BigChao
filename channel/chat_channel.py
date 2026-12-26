@@ -535,7 +535,19 @@ class ChatChannel(Channel):
             reply = e_context["reply"]
             if not e_context.is_pass() and reply and reply.type:
                 logger.debug("%s ready to send reply: %s, context: %s", self._get_channel(context), reply, context)
-                self._send(reply, context)
+                if reply.type == ReplyType.IMAGE_URL and isinstance(reply.content, dict) and "images" in reply.content:
+                    text = reply.content.get("text")
+                    if isinstance(text, str) and text.strip():
+                        text_reply = self._decorate_reply(context, Reply(ReplyType.TEXT, text.strip()))
+                        if text_reply and text_reply.type:
+                            self._send(text_reply, context)
+                    images = reply.content.get("images") or []
+                    if not isinstance(images, (list, tuple)):
+                        images = [images]
+                    for image in images:
+                        self._send(Reply(ReplyType.IMAGE_URL, image), context)
+                else:
+                    self._send(reply, context)
 
     def _send(self, reply: Reply, context: Context, retry_cnt=0):
         try:

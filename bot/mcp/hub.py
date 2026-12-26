@@ -125,8 +125,8 @@ class MCPSession:
         return serialized_result, is_error
 
     async def finalize(self) -> Optional[Dict[str, Any]]:
-        """对话轮次结束时的收尾，如检测并轮询未完成的视频异步生成"""
-        captured_video = self.state.get("captured_video")
+        """对话轮次结束时收尾 Kling 等异步媒体生成任务。"""
+        captured_video = self.state.get("captured_media") or self.state.get("captured_video")
         for provider in self.active_providers:
             # 找到该 provider 对应的任意 connection
             conn = None
@@ -137,7 +137,7 @@ class MCPSession:
             media = await provider.finalize(conn, self.state, self.context)
             if media:
                 captured_video = media
-        return captured_video
+        return self.state.get("captured_media") or captured_video
 
 
 class MCPHub:

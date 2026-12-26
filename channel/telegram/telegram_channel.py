@@ -1,4 +1,5 @@
 import io
+import os
 import requests
 import logging
 import asyncio
@@ -802,17 +803,19 @@ class TelegramChannel(ChatChannel):
                 response = reply.content
                 if isinstance(response, list):
                     for img_url in response:
-                        logger.debug(f"[TELEGRAMBOT] start download image, img_url={img_url}")
-                        pic_res = requests.get(img_url, stream=True)
-                        image_storage = io.BytesIO()
-                        size = 0
-                        for block in pic_res.iter_content(1024):
-                            size += len(block)
-                            image_storage.write(block)
-                        logger.info(f"[TELEGRAMBOT] download image success, size={size}, img_url={img_url}")
-                        image_storage.seek(0)
-                        await self.application.bot.send_photo(chat_id=receiver, photo=image_storage, **_reply_kwargs())
-                        logger.info("[TELEGRAMBOT] sendImage url={}, receiver={}".format(img_url, receiver))
+                        if isinstance(img_url, str) and os.path.isfile(img_url):
+                            with open(img_url, "rb") as image_storage:
+                                await self.application.bot.send_photo(chat_id=receiver, photo=image_storage, **_reply_kwargs())
+                        else:
+                            pic_res = requests.get(img_url, stream=True, timeout=(10, 60))
+                            pic_res.raise_for_status()
+                            image_storage = io.BytesIO()
+                            for block in pic_res.iter_content(64 * 1024):
+                                if block:
+                                    image_storage.write(block)
+                            image_storage.seek(0)
+                            await self.application.bot.send_photo(chat_id=receiver, photo=image_storage, **_reply_kwargs())
+                        logger.info("[TELEGRAMBOT] sendImage completed, receiver={}".format(receiver))
                     return
                 if hasattr(response, 'candidates'):
                     #获取网址
@@ -839,17 +842,19 @@ class TelegramChannel(ChatChannel):
                     logger.info("[TELEGRAMBOT_{}] sendMsg={}, receiver={}".format(const.GEMINI_2_FLASH_IMAGE_GENERATION, reply_content, receiver))
                 elif isinstance(response, str):
                     img_url = response
-                    logger.debug(f"[TELEGRAMBOT] start download image, img_url={img_url}")
-                    pic_res = requests.get(img_url, stream=True)
-                    image_storage = io.BytesIO()
-                    size = 0
-                    for block in pic_res.iter_content(1024):
-                        size += len(block)
-                        image_storage.write(block)
-                    logger.info(f"[TELEGRAMBOT] download image success, size={size}, img_url={img_url}")
-                    image_storage.seek(0)
-                    await self.application.bot.send_photo(chat_id=receiver, photo=image_storage, **_reply_kwargs())
-                    logger.info("[TELEGRAMBOT] sendImage url={}, receiver={}".format(img_url, receiver))
+                    if os.path.isfile(img_url):
+                        with open(img_url, "rb") as image_storage:
+                            await self.application.bot.send_photo(chat_id=receiver, photo=image_storage, **_reply_kwargs())
+                    else:
+                        pic_res = requests.get(img_url, stream=True, timeout=(10, 60))
+                        pic_res.raise_for_status()
+                        image_storage = io.BytesIO()
+                        for block in pic_res.iter_content(64 * 1024):
+                            if block:
+                                image_storage.write(block)
+                        image_storage.seek(0)
+                        await self.application.bot.send_photo(chat_id=receiver, photo=image_storage, **_reply_kwargs())
+                    logger.info("[TELEGRAMBOT] sendImage completed, receiver={}".format(receiver))
                 elif hasattr(response, 'content'):
                     # ——— Claude web_search response ———
                     import html as html_module
