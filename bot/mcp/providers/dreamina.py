@@ -163,7 +163,7 @@ class DreaminaConnection:
             },
             {
                 "name": "dreamina_edit_generation_node",
-                "description": "修改现有图片或视频节点的生成设置并保存草稿，不提交生成。修改前必须先读取节点；更新任一生成设置时要基于读取结果提供完整参数和引用，并显式提供 mode。",
+                "description": "修改现有图片或视频节点的生成设置。默认只保存草稿；只有用户明确要求生成时才设置 run=true，这会在原节点上报价并提交生成，随后等待并交付产物。修改前必须先读取节点；提供完整参数和引用，并显式提供 mode。",
                 "input_schema": _object_schema(
                     {
                         "project_id": _string("目标画布 projectId；省略时使用本会话画布"),
@@ -179,6 +179,8 @@ class DreaminaConnection:
                         "duration": {"type": "number", "exclusiveMinimum": 0, "description": "视频时长（秒）"},
                         "count": {"type": "integer", "minimum": 1},
                         "references": {"type": "array", "items": _string("完整类型化引用，如 node:node_xxx 或 res:resourceId")},
+                        "run": {"type": "boolean", "description": "用户明确要求立即生成时设为 true；否则仅保存草稿"},
+                        "credit_ceiling": {"type": "integer", "minimum": 0, "description": "用户明确给出的本次积分上限；CLI 报价超过上限时会停止"},
                     }, ["node_id", "media_type", "mode"]
                 ),
             },
@@ -225,7 +227,7 @@ class DreaminaConnection:
             },
             {
                 "name": "dreamina_generate_image",
-                "description": "在即梦画布生成图片。仅用户明确需要出图时调用；先查询图片模型目录，参考当前消息中的图片时传入对应 reference_indexes。工具会提交并等待完成，成功后返回已下载图片。",
+                "description": "在即梦画布生成图片。仅用户明确需要出图时调用；先查询图片模型目录。可用 reference_indexes 引用本条消息素材，或用 reference_node_ids 引用当前画布已有图片节点；先通过 dreamina_list_nodes / dreamina_show_nodes 确认准确 nodeId。工具会提交并等待完成，成功后返回已下载图片。",
                 "input_schema": _object_schema(
                     {
                         "prompt": _string("完整图片生成或编辑提示词"),
@@ -235,13 +237,14 @@ class DreaminaConnection:
                         "resolution": _string("模型支持的分辨率，例如 2K"),
                         "count": {"type": "integer", "minimum": 1, "description": "输出数量，依照模型规格"},
                         "reference_indexes": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "本条消息附带参考图片的从 0 开始序号"},
+                        "reference_node_ids": {"type": "array", "items": _string("当前画布中已确认的图片 nodeId，不带 node: 前缀；按首帧/尾帧顺序排列"), "description": "直接引用当前画布已有图片节点；与 reference_indexes 同时使用时，消息素材排在节点引用之前"},
                         "title": _string("画布节点标题"),
                     }, ["prompt", "model", "mode"]
                 ),
             },
             {
                 "name": "dreamina_generate_video",
-                "description": "在即梦画布生成视频。仅用户明确需要视频时调用；先查询视频模型目录，根据素材和用户意图选择 t2v、first_last_frame 或 m2v。参考本条消息素材时传入对应 reference_indexes。工具会提交并等待完成，成功后返回已下载视频。",
+                "description": "在即梦画布生成视频。仅用户明确需要视频时调用；先查询视频模型目录，并严格按该模型返回的模式、分辨率和时长规格选择参数。根据素材和用户意图选择 t2v、first_last_frame 或 m2v。可用 reference_indexes 引用本条消息素材，或用 reference_node_ids 直接引用当前画布已有节点；先通过 dreamina_list_nodes / dreamina_show_nodes 确认准确 nodeId。first_last_frame 可传一张首帧或按顺序传入首帧和尾帧。工具会提交并等待完成，成功后返回已下载视频。",
                 "input_schema": _object_schema(
                     {
                         "prompt": _string("完整视频生成提示词"),
@@ -252,6 +255,7 @@ class DreaminaConnection:
                         "duration": {"type": "number", "exclusiveMinimum": 0, "description": "视频时长，秒"},
                         "count": {"type": "integer", "minimum": 1, "description": "输出数量，依照模型规格"},
                         "reference_indexes": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "本条消息附带图片或视频素材的从 0 开始序号；首尾帧依次传入"},
+                        "reference_node_ids": {"type": "array", "items": _string("当前画布中已确认的图片/视频 nodeId，不带 node: 前缀；按首帧/尾帧顺序排列"), "description": "直接引用当前画布已有图片或视频节点；与 reference_indexes 同时使用时，消息素材排在节点引用之前"},
                         "title": _string("画布节点标题"),
                     }, ["prompt", "model", "mode"]
                 ),
@@ -500,7 +504,58 @@ class DreaminaConnection:
             command.extend(["--ref", str(reference)])
         if not any(arguments.get(key) is not None for key in mapping) and not arguments.get("references"):
             return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "除 node_id、media_type 和 mode 外，至少提供一个要修改的生成参数。"}}, 2)
-        return await self.client.run(command)
+        run_requested = bool(arguments.get("run"))
+        if run_requested:
+            command.append("--run")
+            if arguments.get("credit_ceiling") is not None:
+                command.extend(["--credit-ceiling", str(arguments["credit_ceiling"])])
+
+        result = await self.client.run(command)
+        if not run_requested:
+            return result
+
+        project_id = str(
+            arguments.get("project_id")
+            or _session_store.get(session_id).get("project_id")
+            or find_value(result.payload, {"projectId", "project_id"})
+            or ""
+        )
+        project_url = f"https://jimeng.jianying.com/ai-tool/ai-canvas/{project_id}" if project_id else None
+        result.payload.setdefault("dreamina", {}).update({
+            "projectId": project_id or None,
+            "projectUrl": project_url,
+            "mediaType": media_type,
+            "duration": arguments.get("duration"),
+        })
+        node_id = str(find_value(result.payload, {"nodeId", "node_id"}) or arguments["node_id"])
+        submit_id = find_value(result.payload, {"submitId", "submit_id", "operationRef", "operation_ref"})
+        error_data = result.payload.get("error", {})
+        requires_approval = bool(
+            result.returncode == 10
+            or (isinstance(error_data, dict) and error_data.get("code") == 40018)
+            or result.payload.get("creditConfirmation")
+        )
+        if submit_id:
+            result.payload["dreamina"]["operationRef"] = str(submit_id)
+            _session_store.update(session_id, pending={
+                "project_id": project_id,
+                "node_id": node_id,
+                "submit_id": str(submit_id),
+                "media_type": media_type,
+                "duration": arguments.get("duration"),
+                "awaiting_confirmation": requires_approval,
+            })
+        if result.is_error:
+            return result
+        if not project_id or not submit_id:
+            result.payload["ok"] = False
+            result.payload["error"] = {
+                "message": "编辑运行回执缺少 projectId 或 submitId；请先查询原任务，不要再次提交。",
+                "submissionState": "unknown",
+            }
+            result.returncode = 1
+            return result
+        return await self._wait(session_id, str(submit_id), project_id, media_type, arguments.get("duration"))
 
     async def _create_table(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
         command = ["node", "create", "table", *self._project_args(session_id, arguments), "--template", str(arguments["template"])]
@@ -687,6 +742,33 @@ class DreaminaConnection:
         references, error = await self._import_references(session_id, project_id, reference_indexes, context)
         if error:
             return error
+        node_ids = arguments.get("reference_node_ids") or []
+        for raw_node_id in node_ids:
+            node_id = str(raw_node_id or "").strip()
+            if node_id.startswith("node:"):
+                node_id = node_id[len("node:"):]
+            if not node_id or node_id.startswith("res:"):
+                return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": f"画布节点引用无效: {raw_node_id!r}；请传入 dreamina_show_nodes 返回的 nodeId。"}}, 2)
+            references.append(f"node:{node_id}")
+
+        mode = str(arguments.get("mode") or "")
+        if media_type == "video" and mode == "first_last_frame" and not 1 <= len(references) <= 2:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "first_last_frame 需要 1 个首帧引用，或按顺序提供 2 个首尾帧引用。"}}, 2)
+        if media_type == "video" and mode == "m2v" and not references:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "m2v 模式至少需要一个参考素材；请提供 reference_indexes 或 reference_node_ids。"}}, 2)
+
+        # The guide documents these constraints for this canonical model. Reject
+        # incompatible requests locally instead of sending a doomed CLI submission.
+        model = str(arguments.get("model") or "").strip().lower()
+        if media_type == "video" and model == "seedance_1.0_fast":
+            resolution = str(arguments.get("resolution") or "").strip().lower()
+            if resolution and resolution not in {"720p", "1080p"}:
+                return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "Seedance 1.0 Fast 仅支持 720p 或 1080p；请调整分辨率后再提交。"}}, 2)
+            duration = arguments.get("duration")
+            if duration is not None and not 5 <= float(duration) <= 10:
+                return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "Seedance 1.0 Fast 支持 5–10 秒时长；请调整时长后再提交。"}}, 2)
+            if mode not in {"t2v", "first_last_frame"}:
+                return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "Seedance 1.0 Fast 支持文生视频或首帧模式，不支持 m2v。"}}, 2)
         cli_args = [
             "node", "create", media_type,
             "--project-id", project_id,
@@ -888,14 +970,15 @@ class DreaminaProvider(MCPProvider):
             "\n\n[即梦画布 CLI 工具规范]\n"
             "用户询问当前画布或账号画布时，使用 dreamina_get_current_canvas / dreamina_list_canvases；用户指定或要求切换画布时，先核对列表中的 projectId，再调用 dreamina_use_canvas。"
             "在画布内查找或读取既有内容时使用 dreamina_list_nodes / dreamina_show_nodes；用户要取回已有图片或视频时，先读取目标节点并将对应 resourceId 传给 dreamina_download_resource，不要重新生成。修改标题、位置或文本时先读取目标节点，再调用 dreamina_edit_node_metadata。x 与 y 必须同时提供。"
-            "修改已有图片/视频生成设置时先读取该节点，并通过 dreamina_edit_generation_node 提交完整设置和引用；该工具只保存草稿，不会触发生成。"
+            "修改已有图片/视频生成设置时先读取该节点，并通过 dreamina_edit_generation_node 提交完整设置和引用；默认只保存草稿，只有用户明确要求立即生成时才设置 run=true。运行遇到积分确认时展示上限并等待批准，批准后用原 project_id/node_id/submit_id 调用 dreamina_resume_generation。"
             "表格通过 dreamina_create_table 和 dreamina_edit_table 操作；编辑前先读取表格结构，ops 只能按 CLI 支持的表格操作构造。删除节点必须先调用 dreamina_delete_nodes 取得预览，展示目标并等待用户明确批准同一批节点，再用相同 project_id/node_ids 和 approved=true 调用；不得跳过预览或推定批准。"
             "SeedDream 与 SeedDance 按钮只表示即梦创作后端已启用，不代表输出类型。根据用户本轮提示词选择图片或视频工具；"
             "明确要求生成图片时调用 dreamina_generate_image，明确要求生成视频时调用 dreamina_generate_video。"
             "用户只是讨论或询问时不要生成；确实无法判断要图片还是视频时先询问。\n"
-            "生成前调用 dreamina_list_models，使用返回的当前账号可用 canonical model 与规格，不猜测模型 ID 或不支持的参数。"
+            "生成前调用 dreamina_list_models，使用返回的当前账号可用 canonical model 与规格，不猜测模型 ID 或不支持的参数；尤其先核对所选模型支持的模式、分辨率和时长。"
             "即梦工具会自动为该用户复用或创建画布、导入本轮明确选择的本地参考素材、提交并等待同一任务、下载终态产物。"
-            "视频按提示和素材选择 t2v、first_last_frame 或 m2v；首尾帧的 reference_indexes 按顺序给出。\n"
+            "生成可通过 reference_indexes 引用本条消息素材，也可通过 reference_node_ids 直接引用当前画布既有节点；先用 dreamina_list_nodes / dreamina_show_nodes 确认准确 nodeId。"
+            "视频按提示和素材选择 t2v、first_last_frame 或 m2v；首尾帧按顺序传入，first_last_frame 支持一张首帧或两张首尾帧。\n"
             "若工具返回积分确认要求，展示服务端报价/最低上限并等待用户明确批准；批准后用原 projectId、nodeId、submitId 调用 dreamina_resume_generation。"
             "未授权不得调用恢复工具；不要传递、推断或输出确认 token。运行和等待结果不确定时沿用原 operationRef 查询，不能重新提交生成。"
             "生成成功后直接说明完成；应用会把图片/视频及画布链接交付给飞书。不要伪造完成状态或资源链接。\n"
