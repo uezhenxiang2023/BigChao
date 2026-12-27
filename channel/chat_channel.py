@@ -553,7 +553,16 @@ class ChatChannel(Channel):
         try:
             self.send(reply, context)
         except Exception as e:
-            logger.error("%s sendMsg error: %s", self._get_channel(context), str(e))
+            delivery = context.get("media_delivery") or {}
+            logger.error(
+                "%s sendMsg error: %s, source=%s media_type=%s operation_ref=%s resource_ids=%s",
+                self._get_channel(context),
+                str(e),
+                delivery.get("source_model", "unknown"),
+                delivery.get("media_type", "unknown"),
+                delivery.get("operation_ref") or "n/a",
+                delivery.get("resource_ids") or "n/a",
+            )
             if isinstance(e, NotImplementedError):
                 return
             logger.exception(e)

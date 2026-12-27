@@ -797,7 +797,7 @@ class FeiShuChanel(ChatChannel):
                     image_path = response
                 else:
                     file_name = self.extract_image_filename(response)
-                    logger.debug("[Lark] start download Kling/image URL, host-only URL omitted from logs")
+                    logger.debug("[Lark] start download remote image URL, host-only URL omitted from logs")
                     pic_res = requests.get(response, stream=True, timeout=(10, 60))
                     pic_res.raise_for_status()
                     image_path = user_dir + file_name
@@ -806,7 +806,15 @@ class FeiShuChanel(ChatChannel):
                             if block:
                                 f.write(block)
                 self.send_image(image_path, toUserName=receiver, source_url=response if isinstance(response, str) and response.startswith("http") else None)
-                logger.info("[Lark] sendImage completed, receiver={}".format(receiver))
+                delivery = context.get("media_delivery") or {}
+                logger.info(
+                    "[Lark] media send completed: source=%s media_type=image item_count=%s operation_ref=%s resource_ids=%s receiver=%s",
+                    delivery.get("source_model", "unknown"),
+                    delivery.get("count", 1),
+                    delivery.get("operation_ref") or "n/a",
+                    delivery.get("resource_ids") or "n/a",
+                    receiver,
+                )
         elif reply.type == ReplyType.IMAGE:  # 从文件读取图片
             image_model_id = self._get_current_image_model_id(receiver)
             response = reply.content
@@ -886,18 +894,36 @@ class FeiShuChanel(ChatChannel):
                 video_path = video_url
             else:
                 file_name = self.extract_image_filename(video_url)
-                logger.debug(f"[Lark_{video_model_id}] start download video, video_url={video_url}")
+                delivery = context.get("media_delivery") or {}
+                logger.debug(
+                    "[Lark] start download remote video URL: source=%s operation_ref=%s",
+                    delivery.get("source_model", video_model_id),
+                    delivery.get("operation_ref") or "n/a",
+                )
                 video_res = requests.get(video_url, stream=True)
                 video_storage = io.BytesIO()
                 size = 0
                 for block in video_res.iter_content(1024):
                     size += len(block)
                     video_storage.write(block)
-                logger.info(f"[Lark_{video_model_id}] download video success, size={size}, video_url={video_url}")
+                logger.info(
+                    "[Lark] remote video download completed: source=%s size=%d operation_ref=%s",
+                    delivery.get("source_model", video_model_id),
+                    size,
+                    delivery.get("operation_ref") or "n/a",
+                )
                 video_storage.seek(0)
                 video_path = self.save_media_file(receiver, video_storage, file_name)
             self.send_video(video_duration, video_path, receiver)
-            logger.info("[Lark_{}] sendVideo url={}, receiver={}".format(video_model_id, video_path, receiver))
+            delivery = context.get("media_delivery") or {}
+            logger.info(
+                "[Lark] media send completed: source=%s media_type=video item_count=%s operation_ref=%s resource_ids=%s receiver=%s",
+                delivery.get("source_model", video_model_id),
+                delivery.get("count", 1),
+                delivery.get("operation_ref") or "n/a",
+                delivery.get("resource_ids") or "n/a",
+                receiver,
+            )
     
     def save_media_file(self, receiver, media_storage, file_name):
         """将网页链接中的图片或视频文件存储到本地硬盘"""

@@ -202,7 +202,9 @@ class VolcengineArkBot(Bot):
                     from bot.mcp.hub import MCPHub
 
                     images = (media_info.get("image_urls") or []) + (media_info.get("image_paths") or [])
-                    source_model = media_info.get("source_model", "Kling MCP")
+                    source_model = media_info.get("source_model") or "MCP"
+                    operation_ref = media_info.get("operation_ref")
+                    resource_ids = media_info.get("resource_ids") or []
                     injected = 0
                     for image_url in media_info.get("image_urls") or []:
                         try:
@@ -217,7 +219,10 @@ class VolcengineArkBot(Bot):
                             )
                             injected += 1
                         except Exception:
-                            logger.exception("[%s] Kling image URL could not be added to session history", self.Model_ID)
+                            logger.exception(
+                                "[%s] media history injection failed: source=%s media_type=image storage=remote operation_ref=%s",
+                                self.Model_ID, source_model, operation_ref or "n/a",
+                            )
                     for image_path in media_info.get("image_paths") or []:
                         try:
                             with open(image_path, "rb") as image_file:
@@ -232,28 +237,61 @@ class VolcengineArkBot(Bot):
                             )
                             injected += 1
                         except Exception:
-                            logger.exception("[%s] Kling image block could not be added to session history", self.Model_ID)
-                    logger.info("[%s] %s images added to session history: count=%d", self.Model_ID, source_model, injected)
+                            logger.exception(
+                                "[%s] media history injection failed: source=%s media_type=image storage=local operation_ref=%s",
+                                self.Model_ID, source_model, operation_ref or "n/a",
+                            )
+                    logger.info(
+                        "[%s] media history injection finished: source=%s media_type=image total=%d injected=%d operation_ref=%s resource_ids=%s",
+                        self.Model_ID, source_model, len(images), injected, operation_ref or "n/a", resource_ids or "n/a",
+                    )
                     clean_reply = MCPHub.strip_media_links(reply_text).strip()
                     if source_model == "Dreamina Canvas" and media_info.get("project_url"):
                         canvas_link = f"画布：{media_info['project_url']}"
                         if media_info["project_url"] not in clean_reply:
                             clean_reply = f"{clean_reply}\n\n{canvas_link}".strip()
+                    context["media_delivery"] = {
+                        "source_model": source_model,
+                        "media_type": "image",
+                        "count": len(images),
+                        "operation_ref": operation_ref,
+                        "resource_ids": resource_ids,
+                    }
                     if clean_reply:
-                        logger.info("[%s] Kling 图片结果已捕获，文本说明为 %d 字符", self.Model_ID, len(clean_reply))
+                        logger.info(
+                            "[%s] media reply prepared: source=%s media_type=image count=%d operation_ref=%s resource_ids=%s text_chars=%d",
+                            self.Model_ID, source_model, len(images), operation_ref or "n/a", resource_ids or "n/a", len(clean_reply),
+                        )
                         return Reply(
                             ReplyType.IMAGE_URL,
                             {"images": images, "text": clean_reply},
                         )
+                    logger.info(
+                        "[%s] media reply prepared: source=%s media_type=image count=%d operation_ref=%s resource_ids=%s text_chars=0",
+                        self.Model_ID, source_model, len(images), operation_ref or "n/a", resource_ids or "n/a",
+                    )
                     return Reply(ReplyType.IMAGE_URL, images)
                 if media_info and media_info.get("video_url"):
                     from bot.mcp.hub import MCPHub
 
+                    source_model = media_info.get("source_model") or "MCP"
+                    operation_ref = media_info.get("operation_ref")
+                    resource_ids = media_info.get("resource_ids") or []
                     session.pending_video_url = media_info["video_url"]
-                    logger.info(f"[{self.Model_ID}] queued generated video for next Responses request")
+                    logger.info(
+                        "[%s] media queued for next Responses request: source=%s media_type=video operation_ref=%s resource_ids=%s",
+                        self.Model_ID, source_model, operation_ref or "n/a", resource_ids or "n/a",
+                    )
                     clean_reply = MCPHub.strip_media_links(reply_text)
                     if media_info.get("project_url") and media_info["project_url"] not in clean_reply:
                         clean_reply = f"{clean_reply}\n\n画布：{media_info['project_url']}".strip()
+                    context["media_delivery"] = {
+                        "source_model": source_model,
+                        "media_type": "video",
+                        "count": 1,
+                        "operation_ref": operation_ref,
+                        "resource_ids": resource_ids,
+                    }
                     return Reply(
                         ReplyType.VIDEO_URL,
                         (
@@ -265,9 +303,23 @@ class VolcengineArkBot(Bot):
                 if media_info and media_info.get("video_path"):
                     from bot.mcp.hub import MCPHub
 
+                    source_model = media_info.get("source_model") or "MCP"
+                    operation_ref = media_info.get("operation_ref")
+                    resource_ids = media_info.get("resource_ids") or []
                     clean_reply = MCPHub.strip_media_links(reply_text)
                     if media_info.get("project_url") and media_info["project_url"] not in clean_reply:
                         clean_reply = f"{clean_reply}\n\n画布：{media_info['project_url']}".strip()
+                    context["media_delivery"] = {
+                        "source_model": source_model,
+                        "media_type": "video",
+                        "count": 1,
+                        "operation_ref": operation_ref,
+                        "resource_ids": resource_ids,
+                    }
+                    logger.info(
+                        "[%s] media reply prepared: source=%s media_type=video count=1 operation_ref=%s resource_ids=%s text_chars=%d",
+                        self.Model_ID, source_model, operation_ref or "n/a", resource_ids or "n/a", len(clean_reply),
+                    )
                     return Reply(
                         ReplyType.VIDEO_URL,
                         (

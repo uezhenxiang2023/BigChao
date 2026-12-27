@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -85,10 +86,134 @@ class DreaminaConnection:
     def tool_definitions(self) -> List[Dict[str, Any]]:
         return [
             {
+                "name": "dreamina_list_canvases",
+                "description": "列出当前即梦空间中可访问的画布，可用 next_cursor 翻页。",
+                "input_schema": _object_schema(
+                    {
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                        "cursor": _string("上一页返回的 nextCursor；首页不传"),
+                    }
+                ),
+            },
+            {
+                "name": "dreamina_get_current_canvas",
+                "description": "查询即梦 CLI 当前空间与当前画布；如果本飞书会话已绑定画布，同时返回本会话实际使用的画布。",
+                "input_schema": _object_schema({}),
+            },
+            {
+                "name": "dreamina_use_canvas",
+                "description": "选择一个当前空间可访问的目标画布，并将它绑定到本飞书会话。用户要求切换或指定画布时调用。",
+                "input_schema": _object_schema({"project_id": _string("目标画布 projectId")}, ["project_id"]),
+            },
+            {
                 "name": "dreamina_list_models",
                 "description": "查询即梦画布当前账号可用的图片或视频模型及规格。生成前先调用此工具并使用返回的 canonical model 标识。",
                 "input_schema": _object_schema(
                     {"type": _string("模型类别", ["image", "video"])}, ["type"]
+                ),
+            },
+            {
+                "name": "dreamina_list_nodes",
+                "description": "查找目标画布中的节点，可按关键词、类型或状态筛选；结果仅含定位摘要。",
+                "input_schema": _object_schema(
+                    {
+                        "project_id": _string("目标画布 projectId；省略时使用本会话画布"),
+                        "query": _string("匹配标题、描述、正文或生成提示词"),
+                        "types": {"type": "array", "items": _string("节点类型", ["image", "video", "audio", "model3d", "element", "timeline", "text", "table"])},
+                        "statuses": {"type": "array", "items": _string("节点状态", ["empty", "running", "success", "partial_success", "failed", "canceled", "unknown"])},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                        "offset": {"type": "integer", "minimum": 0, "maximum": 1000},
+                    }
+                ),
+            },
+            {
+                "name": "dreamina_show_nodes",
+                "description": "读取一个或多个现有节点的详细视图；最多 20 个 node_id。先用 dreamina_list_nodes 找到准确 ID。",
+                "input_schema": _object_schema(
+                    {
+                        "project_id": _string("目标画布 projectId；省略时使用本会话画布"),
+                        "node_ids": {"type": "array", "items": _string("nodeId"), "minItems": 1, "maxItems": 20},
+                    }, ["node_ids"]
+                ),
+            },
+            {
+                "name": "dreamina_download_resource",
+                "description": "下载已有画布图片或视频资源，并作为飞书附件发送。先用 dreamina_show_nodes 获取目标节点中的 resourceId；本工具下载已有资源，不会重新生成。",
+                "input_schema": _object_schema(
+                    {
+                        "resource_id": _string("node 详情中对应图片或视频的 resourceId"),
+                        "project_id": _string("资源来源画布 projectId；跨画布资源应使用其 sourceProjectId"),
+                    }, ["resource_id"]
+                ),
+            },
+            {
+                "name": "dreamina_edit_node_metadata",
+                "description": "编辑现有节点标题或画布位置；x 与 y 必须同时提供。文本节点还可编辑 Markdown 正文。图片/视频等生成参数请先读取节点并使用对应生成流程；本工具不会触发生成。",
+                "input_schema": _object_schema(
+                    {
+                        "project_id": _string("目标画布 projectId；省略时使用本会话画布"),
+                        "node_id": _string("现有节点 nodeId"),
+                        "node_type": _string("节点类型", ["image", "video", "audio", "model3d", "element", "timeline", "text"]),
+                        "title": _string("新标题"),
+                        "x": {"type": "number", "description": "节点左上角 X；须与 y 同时提供"},
+                        "y": {"type": "number", "description": "节点左上角 Y；须与 x 同时提供"},
+                        "text": _string("仅 text 节点可用的 Markdown 正文"),
+                    }, ["node_id", "node_type"]
+                ),
+            },
+            {
+                "name": "dreamina_edit_generation_node",
+                "description": "修改现有图片或视频节点的生成设置并保存草稿，不提交生成。修改前必须先读取节点；更新任一生成设置时要基于读取结果提供完整参数和引用，并显式提供 mode。",
+                "input_schema": _object_schema(
+                    {
+                        "project_id": _string("目标画布 projectId；省略时使用本会话画布"),
+                        "node_id": _string("现有图片或视频节点 nodeId"),
+                        "media_type": _string("节点媒体类型", ["image", "video"]),
+                        "mode": _string("图片模式 t2i/i2i；视频模式 t2v/first_last_frame/m2v", ["t2i", "i2i", "t2v", "first_last_frame", "m2v"]),
+                        "prompt": _string("完整生成提示词"),
+                        "model": _string("canonical 模型标识"),
+                        "ratio": _string("宽高比；与 width/height 互斥"),
+                        "resolution": _string("模型支持的分辨率；与 width/height 互斥"),
+                        "width": {"type": "integer", "minimum": 1},
+                        "height": {"type": "integer", "minimum": 1},
+                        "duration": {"type": "number", "exclusiveMinimum": 0, "description": "视频时长（秒）"},
+                        "count": {"type": "integer", "minimum": 1},
+                        "references": {"type": "array", "items": _string("完整类型化引用，如 node:node_xxx 或 res:resourceId")},
+                    }, ["node_id", "media_type", "mode"]
+                ),
+            },
+            {
+                "name": "dreamina_create_table",
+                "description": "在当前/指定画布创建空白、分镜、素材或商品数据表节点，不生成图片或视频。",
+                "input_schema": _object_schema(
+                    {
+                        "project_id": _string("目标画布 projectId；省略时使用本会话画布"),
+                        "template": _string("数据表模板", ["blank", "storyboard", "asset", "product"]),
+                        "title": _string("表格标题"),
+                    }, ["template"]
+                ),
+            },
+            {
+                "name": "dreamina_edit_table",
+                "description": "按 CLI table ops 编辑现有数据表。先用 dreamina_show_nodes 读取表格，ops 必须是 CLI 支持的操作对象数组；执行后可再次读取核对。",
+                "input_schema": _object_schema(
+                    {
+                        "project_id": _string("目标画布 projectId；省略时使用本会话画布"),
+                        "node_id": _string("数据表 nodeId"),
+                        "ops": {"type": "array", "items": {"type": "object"}, "minItems": 1},
+                        "intent": _string("edit 拒绝超限；paste 按表格上限截断", ["edit", "paste"]),
+                    }, ["node_id", "ops"]
+                ),
+            },
+            {
+                "name": "dreamina_delete_nodes",
+                "description": "先读取并预览要删除的节点，再等待用户明确批准；approved=false 仅返回预览，不删除。用户批准同一批 node_id 后再以 approved=true 调用，CLI 会签发短期确认凭证并执行删除。每次最多 20 个节点，不支持群组。",
+                "input_schema": _object_schema(
+                    {
+                        "project_id": _string("目标画布 projectId；省略时使用本会话画布"),
+                        "node_ids": {"type": "array", "items": _string("nodeId"), "minItems": 1, "maxItems": 20},
+                        "approved": {"type": "boolean", "description": "用户明确批准本工具此前展示的同一批节点后才设为 true"},
+                    }, ["node_ids"]
                 ),
             },
             {
@@ -162,6 +287,46 @@ class DreaminaConnection:
     async def call_tool(self, tool_name: str, arguments: Dict[str, Any], context: Dict[str, Any]) -> DreaminaCliResult:
         session_id = str(context.get("session_id") or "unknown")
         try:
+            if tool_name == "dreamina_list_canvases":
+                command = ["canvas", "ls"]
+                if arguments.get("limit") is not None:
+                    command.extend(["--limit", str(arguments["limit"])])
+                if arguments.get("cursor"):
+                    command.extend(["--cursor", str(arguments["cursor"])])
+                return await self.client.run(command)
+            if tool_name == "dreamina_get_current_canvas":
+                result = await self.client.run(["space", "current"])
+                saved = _session_store.get(session_id)
+                if saved.get("project_id"):
+                    result.payload.setdefault("dreamina", {})["sessionCanvas"] = {
+                        "projectId": str(saved["project_id"]),
+                        "projectUrl": saved.get("project_url") or f"https://jimeng.jianying.com/ai-tool/ai-canvas/{saved['project_id']}",
+                    }
+                return result
+            if tool_name == "dreamina_use_canvas":
+                project_id = str(arguments["project_id"])
+                result = await self.client.run(["canvas", "use", project_id])
+                if not result.is_error:
+                    project_url = f"https://jimeng.jianying.com/ai-tool/ai-canvas/{project_id}"
+                    _session_store.update(session_id, project_id=project_id, project_url=project_url, pending_delete=None)
+                    result.payload.setdefault("dreamina", {})["sessionCanvas"] = {"projectId": project_id, "projectUrl": project_url}
+                return result
+            if tool_name == "dreamina_list_nodes":
+                return await self._list_nodes(session_id, arguments)
+            if tool_name == "dreamina_show_nodes":
+                return await self._show_nodes(session_id, arguments)
+            if tool_name == "dreamina_download_resource":
+                return await self._download_resource(session_id, arguments)
+            if tool_name == "dreamina_edit_node_metadata":
+                return await self._edit_node_metadata(session_id, arguments)
+            if tool_name == "dreamina_edit_generation_node":
+                return await self._edit_generation_node(session_id, arguments)
+            if tool_name == "dreamina_create_table":
+                return await self._create_table(session_id, arguments)
+            if tool_name == "dreamina_edit_table":
+                return await self._edit_table(session_id, arguments)
+            if tool_name == "dreamina_delete_nodes":
+                return await self._delete_nodes(session_id, arguments)
             if tool_name == "dreamina_list_models":
                 return await self.client.run(["model", "ls", "--type", arguments["type"], "--refresh"])
             if tool_name == "dreamina_create_canvas":
@@ -192,6 +357,249 @@ class DreaminaConnection:
                 {"ok": False, "error": {"message": str(error), "submissionState": "unknown", "doNotRetryAutomatically": True}},
                 1,
             )
+
+    @staticmethod
+    def _project_args(session_id: str, arguments: Dict[str, Any]) -> List[str]:
+        project_id = arguments.get("project_id") or _session_store.get(session_id).get("project_id")
+        return ["--project-id", str(project_id)] if project_id else []
+
+    async def _list_nodes(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
+        command = ["node", "ls", *self._project_args(session_id, arguments)]
+        if arguments.get("query"):
+            command.extend(["--query", str(arguments["query"])])
+        for node_type in arguments.get("types") or []:
+            command.extend(["--type", str(node_type)])
+        for status in arguments.get("statuses") or []:
+            command.extend(["--status", str(status)])
+        for key in ("limit", "offset"):
+            if arguments.get(key) is not None:
+                command.extend([f"--{key}", str(arguments[key])])
+        return await self.client.run(command)
+
+    async def _show_nodes(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
+        command = ["node", "show", *self._project_args(session_id, arguments)]
+        for node_id in arguments["node_ids"]:
+            command.extend(["--node-id", str(node_id)])
+        return await self.client.run(command)
+
+    async def _download_resource(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
+        resource_id = str(arguments["resource_id"])
+        project_args = self._project_args(session_id, arguments)
+        details = await self.client.run(["resource", "get", resource_id, *project_args])
+        if details.is_error:
+            return details
+        data = details.payload.get("data") if isinstance(details.payload, dict) else None
+        if not isinstance(data, dict):
+            return DreaminaCliResult({"ok": False, "error": {"message": "resource get 未返回资源详情，暂不下载。"}}, 1)
+
+        media_type = str(data.get("type") or "").lower()
+        status = str(data.get("status") or "").lower()
+        if media_type not in {"image", "video"}:
+            return DreaminaCliResult({
+                "ok": False,
+                "error": {"code": 2, "message": f"当前只支持下载图片或视频资源；资源类型为 {media_type or '未知'}。"},
+            }, 2)
+        if status and status not in {"success", "succeeded", "completed"}:
+            return DreaminaCliResult({
+                "ok": False,
+                "error": {"code": 2, "message": f"资源当前状态为 {status}，只有成功产物可下载。", "resourceId": resource_id},
+            }, 2)
+
+        format_value = data.get("format")
+        if not format_value and isinstance(data.get(media_type), dict):
+            format_value = data[media_type].get("format")
+        extension = str(format_value or ("png" if media_type == "image" else "mp4")).lower().split("/")[-1]
+        allowed_extensions = {"image": {"png", "jpg", "jpeg", "webp"}, "video": {"mp4", "mov", "webm"}}
+        if extension not in allowed_extensions[media_type]:
+            extension = "png" if media_type == "image" else "mp4"
+
+        project_id = str(
+            arguments.get("project_id")
+            or _session_store.get(session_id).get("project_id")
+            or data.get("sourceProjectId")
+            or ""
+        )
+        output_path = os.path.join(get_response_dir("dreamina", session_id), f"{uuid.uuid4()}.{extension}")
+        download_args = ["resource", "download", resource_id]
+        if project_id:
+            download_args.extend(["--project-id", project_id])
+        download_args.extend(["--output", output_path])
+        result = await self.client.run(download_args)
+        if result.is_error:
+            result.payload.setdefault("dreamina", {})["resourceId"] = resource_id
+            return result
+
+        actual_path = find_value(result.payload.get("data", {}), {"path"}) or output_path
+        actual_path = os.path.abspath(str(actual_path))
+        if not os.path.isfile(actual_path) or os.path.getsize(actual_path) <= 0:
+            return DreaminaCliResult({
+                "ok": False,
+                "error": {
+                    "message": "CLI 报告下载成功，但本地文件不存在或为空；可用原 resourceId 重试下载，不要重新生成。",
+                    "resourceId": resource_id,
+                },
+            }, 1)
+
+        project_url = f"https://jimeng.jianying.com/ai-tool/ai-canvas/{project_id}" if project_id else None
+        duration = None
+        if media_type == "video" and isinstance(data.get("video"), dict):
+            duration = data["video"].get("durationSeconds")
+        result.payload.setdefault("dreamina", {})["completion"] = {
+            "projectId": project_id or None,
+            "projectUrl": project_url,
+            "operationRef": None,
+            "mediaType": media_type,
+            "duration": duration,
+            "files": [{"path": actual_path, "resourceId": resource_id, "format": extension}],
+        }
+        result.payload["dreamina"]["downloadedExistingResource"] = True
+        return result
+
+    async def _edit_node_metadata(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
+        has_x, has_y = arguments.get("x") is not None, arguments.get("y") is not None
+        if has_x != has_y:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "移动节点时 x 和 y 必须同时提供。"}}, 2)
+        if arguments.get("text") is not None and arguments["node_type"] != "text":
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "text 正文只能用于 text 节点。"}}, 2)
+        if not any(arguments.get(key) is not None for key in ("title", "x", "text")):
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "至少提供 title、成对的 x/y，或 text。"}}, 2)
+        command = [
+            "node", "edit", str(arguments["node_type"]),
+            *self._project_args(session_id, arguments),
+            "--node-id", str(arguments["node_id"]),
+        ]
+        for key in ("title", "x", "y", "text"):
+            if arguments.get(key) is not None:
+                command.extend([f"--{key}", str(arguments[key])])
+        return await self.client.run(command)
+
+    async def _edit_generation_node(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
+        media_type = str(arguments["media_type"])
+        mode = arguments.get("mode")
+        valid_modes = {"image": {"t2i", "i2i"}, "video": {"t2v", "first_last_frame", "m2v"}}
+        if mode not in valid_modes[media_type]:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": f"{media_type} 节点的 mode 必须是以下之一：{', '.join(sorted(valid_modes[media_type]))}。"}}, 2)
+        has_width, has_height = arguments.get("width") is not None, arguments.get("height") is not None
+        if has_width != has_height:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "自定义尺寸必须同时提供 width 和 height。"}}, 2)
+        if has_width and (arguments.get("ratio") is not None or arguments.get("resolution") is not None):
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "width/height 不能与 ratio/resolution 同时设置。"}}, 2)
+        command = [
+            "node", "edit", media_type, *self._project_args(session_id, arguments),
+            "--node-id", str(arguments["node_id"]), "--mode", str(mode),
+        ]
+        mapping = {
+            "prompt": "--prompt", "model": "--model", "ratio": "--ratio",
+            "resolution": "--resolution", "width": "--width", "height": "--height",
+            "duration": "--duration", "count": "--count",
+        }
+        for key, flag in mapping.items():
+            if arguments.get(key) is not None:
+                command.extend([flag, str(arguments[key])])
+        for reference in arguments.get("references") or []:
+            command.extend(["--ref", str(reference)])
+        if not any(arguments.get(key) is not None for key in mapping) and not arguments.get("references"):
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "除 node_id、media_type 和 mode 外，至少提供一个要修改的生成参数。"}}, 2)
+        return await self.client.run(command)
+
+    async def _create_table(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
+        command = ["node", "create", "table", *self._project_args(session_id, arguments), "--template", str(arguments["template"])]
+        if arguments.get("title"):
+            command.extend(["--title", str(arguments["title"])])
+        return await self.client.run(command)
+
+    async def _edit_table(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
+        ops = arguments.get("ops")
+        if not isinstance(ops, list) or not ops:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "ops 必须是非空 JSON 操作数组。"}}, 2)
+        ops_text = json.dumps(ops, ensure_ascii=False, separators=(",", ":"))
+        if len(ops_text.encode("utf-8")) > 256 * 1024:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "ops 超过 CLI 允许的 256 KiB。"}}, 2)
+        command = [
+            "node", "edit", "table", *self._project_args(session_id, arguments),
+            "--node-id", str(arguments["node_id"]), "--ops", ops_text,
+        ]
+        if arguments.get("intent"):
+            command.extend(["--intent", str(arguments["intent"])])
+        return await self.client.run(command)
+
+    async def _delete_nodes(self, session_id: str, arguments: Dict[str, Any]) -> DreaminaCliResult:
+        node_ids = list(dict.fromkeys(str(node_id) for node_id in arguments["node_ids"]))
+        if not node_ids or len(node_ids) > 20:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "每次需指定 1 到 20 个不同节点。"}}, 2)
+        project_args = self._project_args(session_id, arguments)
+        project_id = (arguments.get("project_id") or _session_store.get(session_id).get("project_id"))
+        if not project_id:
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "请先选择或绑定目标画布。"}}, 2)
+        saved = _session_store.get(session_id)
+        pending = saved.get("pending_delete") or {}
+        approved = bool(arguments.get("approved"))
+        if not approved:
+            preview = await self.client.run([
+                "node", "show", *project_args,
+                *[part for node_id in node_ids for part in ("--node-id", node_id)],
+            ])
+            if preview.is_error:
+                return preview
+            update_id = str(uuid.uuid4())
+            _session_store.update(session_id, pending_delete={
+                "project_id": str(project_id),
+                "node_ids": node_ids,
+                "update_id": update_id,
+                "created_at": time.time(),
+            })
+            preview.payload.setdefault("dreamina", {})["deletePreview"] = {
+                "projectId": str(project_id),
+                "nodeIds": node_ids,
+                "awaitingUserApproval": True,
+                "message": "以上是待删除节点预览；用户明确批准同一批节点后，才可再次调用 approved=true。",
+            }
+            return preview
+
+        pending_ids = pending.get("node_ids") or []
+        if (
+            str(pending.get("project_id")) != str(project_id)
+            or pending_ids != node_ids
+            or time.time() - float(pending.get("created_at") or 0) > 900
+        ):
+            return DreaminaCliResult({"ok": False, "error": {"code": 2, "message": "没有与本次明确批准相匹配的有效删除预览；请重新预览并确认同一批节点。"}}, 2)
+
+        update_id = str(pending["update_id"])
+        confirm = await self.client.run([
+            "node", "delete", "confirm", *project_args,
+            *[part for node_id in node_ids for part in ("--node-id", node_id)],
+            "--update-id", update_id,
+        ])
+        if confirm.is_error:
+            return confirm
+        token = find_value(confirm.payload, {"deleteConfirmationToken", "delete_confirmation_token"})
+        if not token:
+            confirm.payload["ok"] = False
+            confirm.payload["error"] = {"message": "CLI 未返回删除确认凭证，未删除节点。"}
+            confirm.returncode = 1
+            return confirm
+        result = await self.client.run([
+            "node", "delete", *project_args,
+            *[part for node_id in node_ids for part in ("--node-id", node_id)],
+            "--update-id", update_id,
+            "--delete-token", str(token),
+        ])
+        # Never let the short-lived confirmation credential escape in tool output.
+        def strip_delete_tokens(value: Any) -> None:
+            if isinstance(value, dict):
+                for key in list(value):
+                    if key in {"deleteConfirmationToken", "delete_confirmation_token"}:
+                        value.pop(key, None)
+                    else:
+                        strip_delete_tokens(value[key])
+            elif isinstance(value, list):
+                for item in value:
+                    strip_delete_tokens(item)
+
+        strip_delete_tokens(result.payload)
+        if not result.is_error:
+            _session_store.update(session_id, pending_delete=None)
+        return result
 
     async def _create_canvas(self, session_id: str, name: Optional[str]) -> DreaminaCliResult:
         canvas_name = (name or "飞书创作").strip()[:100] or "飞书创作"
@@ -478,6 +886,10 @@ class DreaminaProvider(MCPProvider):
     def instructions(self) -> str:
         return (
             "\n\n[即梦画布 CLI 工具规范]\n"
+            "用户询问当前画布或账号画布时，使用 dreamina_get_current_canvas / dreamina_list_canvases；用户指定或要求切换画布时，先核对列表中的 projectId，再调用 dreamina_use_canvas。"
+            "在画布内查找或读取既有内容时使用 dreamina_list_nodes / dreamina_show_nodes；用户要取回已有图片或视频时，先读取目标节点并将对应 resourceId 传给 dreamina_download_resource，不要重新生成。修改标题、位置或文本时先读取目标节点，再调用 dreamina_edit_node_metadata。x 与 y 必须同时提供。"
+            "修改已有图片/视频生成设置时先读取该节点，并通过 dreamina_edit_generation_node 提交完整设置和引用；该工具只保存草稿，不会触发生成。"
+            "表格通过 dreamina_create_table 和 dreamina_edit_table 操作；编辑前先读取表格结构，ops 只能按 CLI 支持的表格操作构造。删除节点必须先调用 dreamina_delete_nodes 取得预览，展示目标并等待用户明确批准同一批节点，再用相同 project_id/node_ids 和 approved=true 调用；不得跳过预览或推定批准。"
             "SeedDream 与 SeedDance 按钮只表示即梦创作后端已启用，不代表输出类型。根据用户本轮提示词选择图片或视频工具；"
             "明确要求生成图片时调用 dreamina_generate_image，明确要求生成视频时调用 dreamina_generate_video。"
             "用户只是讨论或询问时不要生成；确实无法判断要图片还是视频时先询问。\n"
@@ -525,16 +937,46 @@ class DreaminaProvider(MCPProvider):
                 "project_url": completion.get("projectUrl"),
                 "project_id": completion.get("projectId"),
                 "operation_ref": completion.get("operationRef"),
+                "resource_ids": [item.get("resourceId") for item in files if isinstance(item, dict) and item.get("resourceId")],
                 "duration": completion.get("duration") or 5,
             }
             if media_type == "image":
                 captured["image_paths"] = [item["path"] for item in files if item.get("path")]
             elif media_type == "video" and files:
                 captured["video_path"] = files[0].get("path")
+            previous = state.get("captured_media")
+            if (
+                media_type == "image"
+                and isinstance(previous, dict)
+                and previous.get("source_model") == captured["source_model"]
+                and previous.get("image_paths")
+            ):
+                merged_paths = list(previous.get("image_paths", []))
+                merged_resource_ids = list(previous.get("resource_ids", []))
+                known_paths = set(merged_paths)
+                known_resource_ids = set(merged_resource_ids)
+                for item in files:
+                    if not isinstance(item, dict):
+                        continue
+                    resource_id = item.get("resourceId")
+                    path = item.get("path")
+                    if resource_id and resource_id in known_resource_ids:
+                        continue
+                    if path and path not in known_paths:
+                        merged_paths.append(path)
+                        known_paths.add(path)
+                    if resource_id and resource_id not in known_resource_ids:
+                        merged_resource_ids.append(resource_id)
+                        known_resource_ids.add(resource_id)
+                captured["image_paths"] = merged_paths
+                captured["resource_ids"] = merged_resource_ids
+                captured["project_url"] = captured.get("project_url") or previous.get("project_url")
+                captured["project_id"] = captured.get("project_id") or previous.get("project_id")
+                captured["operation_ref"] = captured.get("operation_ref") or previous.get("operation_ref")
             state["captured_media"] = captured
             state["dreamina_captured_media"] = captured
             logger.info(
-                "[DreaminaCLI] generation completed: type=%s, files=%d, project_id=%s",
+                "[DreaminaCLI] media ready: type=%s, files=%d, project_id=%s",
                 media_type,
                 len(files),
                 completion.get("projectId"),
@@ -550,6 +992,8 @@ class DreaminaProvider(MCPProvider):
                         for item in model_completion["files"]
                         if isinstance(item, dict)
                     ]
+                if model_dreamina.get("downloadedExistingResource") and isinstance(model_payload.get("data"), dict):
+                    model_payload["data"].pop("path", None)
             self._redact_confirmation_tokens(model_payload)
         serialized = serialize_mcp_result(
             DreaminaCliResult(model_payload, getattr(raw_result, "returncode", 0))
