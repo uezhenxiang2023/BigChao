@@ -192,6 +192,7 @@ DOUBAO_SEED_21_TURBO = "doubao-seed-2-1-turbo-260628"
 DOUBAO_SEED_21_PRO = "doubao-seed-2-1-pro-260915"
 DOUBAO_SEED_22_TURBO = "doubao-seed-2-2-turbo-261215"
 DOUBAO_SEED_EVOLVING = "doubao-seed-evolving"
+COZE_22_TURBO = "coze-2-2-turbo-261215"
 
 
 DOUOBAO_SEED_LIST = [
@@ -204,7 +205,8 @@ DOUOBAO_SEED_LIST = [
     DOUBAO_SEED_21_TURBO, 
     DOUBAO_SEED_21_PRO,
     DOUBAO_SEED_22_TURBO,
-    DOUBAO_SEED_EVOLVING
+    DOUBAO_SEED_EVOLVING,
+    COZE_22_TURBO
 ]
 
 # Doubao_Seedream
