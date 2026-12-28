@@ -212,6 +212,25 @@ class FeiShuChanel(ChatChannel):
             open_id,
         )
 
+    def _toggle_dreamina_cli(self, open_id: str, button_name: str) -> None:
+        """Toggle the per-user Dreamina CLI state from either menu button."""
+        if model_state.is_dreamina_cli_enabled(open_id):
+            model_state.disable_dreamina_cli(open_id)
+            self.send_text("[INFO]\n即梦创作入口已关闭", open_id)
+            logger.info(
+                "[Lark] disable Dreamina CLI, requester=%s, button=%s",
+                open_id,
+                button_name,
+            )
+            return
+
+        logger.info(
+            "[Lark] enable Dreamina CLI, requester=%s, button=%s",
+            open_id,
+            button_name,
+        )
+        self._ensure_dreamina_cli_enabled(open_id, button_name)
+
     def _ensure_dreamina_cli_enabled(self, open_id: str, button_name: str) -> None:
         """Both SeedDream and SeedDance buttons activate the same CLI backend."""
         model_state.enable_dreamina_cli(open_id)
@@ -376,14 +395,25 @@ class FeiShuChanel(ChatChannel):
         elif event_key == 'breakdowning':
             self.breakdown(open_id)
         elif event_key == 'SeedDream':
-            self._ensure_dreamina_cli_enabled(open_id, event_key)
+            self._toggle_dreamina_cli(open_id, event_key)
         elif event_key == 'KlingImage':
-            was_enabled = bool(conf().get("kling_mcp_enabled", False))
-            self._ensure_kling_mcp_enabled(
-                open_id,
-                "",
-                already_enabled=was_enabled,
+            model_state.toggle_image_model(open_id, const.KLING_V3_OMNI)
+            logger.info(
+                f'[Lark] set API image model to {const.KLING_V3_OMNI.upper()} '
+                f'(effective for API calls only), requester={open_id}'
             )
+            kling_mcp_enabled = not conf().get("kling_mcp_enabled", False)
+            conf()["kling_mcp_enabled"] = kling_mcp_enabled
+            if kling_mcp_enabled:
+                logger.info(f'[Lark] enable Kling MCP, requester={open_id}')
+                self._ensure_kling_mcp_enabled(
+                    open_id,
+                    "",
+                    already_enabled=False,
+                )
+            else:
+                self.send_text("[INFO]\n可灵 MCP 服务已关闭", open_id)
+                logger.info(f'[Lark] disable Kling MCP, requester={open_id}')
         elif event_key == 'GPTImage':
             model_state.toggle_image_model(open_id, const.GPT_IMAGE_2)
             self.send_text(f"[INFO]\n图片模型已切换为：{const.GPT_IMAGE_2}", open_id)
@@ -401,17 +431,20 @@ class FeiShuChanel(ChatChannel):
             self.send_text(f"[INFO]\n图片模型已切换为：{const.UNI_1}", open_id)
             logger.info(f'[Lark] switch image model to {const.UNI_1.upper()}, requester={open_id}')
         elif event_key == 'SeedDance':
-            self._ensure_dreamina_cli_enabled(open_id, event_key)
+            self._toggle_dreamina_cli(open_id, event_key)
         elif event_key == 'KlingVideo':
             model_state.toggle_video_model(open_id, const.KLING_4)
-            logger.info(f'[Lark] switch video model to {const.KLING_4.upper()}, requester={open_id}')
+            logger.info(
+                f'[Lark] set API video model to {const.KLING_4.upper()} '
+                f'(effective for API calls only), requester={open_id}'
+            )
             kling_mcp_enabled = not conf().get("kling_mcp_enabled", False)
             conf()["kling_mcp_enabled"] = kling_mcp_enabled
             if kling_mcp_enabled:
                 logger.info(f'[Lark] enable Kling MCP, requester={open_id}')
                 self._ensure_kling_mcp_enabled(
                     open_id,
-                    f"视频模型已切换为：{const.KLING_4}",
+                    "",
                     already_enabled=False,
                 )
             else:
