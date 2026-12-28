@@ -254,6 +254,90 @@ class MCPHub:
                         logger.warning(f"[MCPHub] 释放 Provider 锁失败: {e}")
 
     @staticmethod
+    def strip_local_file_paths(reply_content: str) -> str:
+        """Remove machine-local file paths from a user-facing media reply."""
+        if not isinstance(reply_content, str):
+            return reply_content
+
+        raw_local_path = (
+            r"(?:file:///{0,2})?(?:(?<![A-Za-z])[A-Za-z]:(?:\\\\|[\\/])|\\\\)[^\s`<>\"'()]+"
+            r"|(?<![A-Za-z0-9/_.-])/(?!/)(?:[^\s`<>\"'()]+/)*[^\s`<>\"'()]+\.(?:png|jpe?g|webp|bmp|tiff?)"
+        )
+        local_path_pattern = re.compile(raw_local_path, re.IGNORECASE)
+        inline_path_pattern = re.compile(
+            rf"\[[^\]]*\]\(\s*(?:{raw_local_path})\s*\)"
+            rf"|`\s*(?:file:///{0,2})?(?:(?:(?<![A-Za-z])[A-Za-z]:(?:\\\\|[\\/])|\\\\)[^`\r\n]+|(?<![A-Za-z0-9/_.-])/(?!/)[^`\r\n]+\.(?:png|jpe?g|webp|bmp|tiff?))\s*`"
+            rf"|{raw_local_path}",
+            re.IGNORECASE,
+        )
+        if not inline_path_pattern.search(reply_content):
+            return reply_content
+
+        lead_in_phrase = (
+            r"(?:原图|渲染图|预览图|图片|成图|图|文件)?"
+            r"(?:也|已|已经|同时|顺便|另行|默认|统一)?"
+            r"(?:保存在|保存到|保存于|存了一份在|存了一张在|存在|存到|存放在|输出到|输出至|输出在|写入到|写入了|已保存至|文件路径(?:为|是)?|输出路径(?:为|是)?|路径(?:为|是)?)"
+        )
+        standalone_lead_in_re = re.compile(
+            rf"^\s*[-*•]?\s*{lead_in_phrase}\s*[:：]?\s*$"
+        )
+        trailing_lead_in_re = re.compile(
+            rf"[,，;；、]\s*{lead_in_phrase}\s*[:：]?\s*$"
+        )
+        inline_lead_in_before_path_re = re.compile(
+            rf"(?:[,，;；、]\s*)?{lead_in_phrase}\s*[:：]?\s*(?=__LOCAL_PATH_TOKEN__)"
+        )
+        sentinel = "__LOCAL_PATH_TOKEN__"
+
+        def _cleanup_prev_lead_in(lines: List[str]) -> None:
+            idx = len(lines) - 1
+            while idx >= 0 and not lines[idx].strip():
+                idx -= 1
+            if idx < 0:
+                return
+            prev = lines[idx]
+            if standalone_lead_in_re.match(prev):
+                del lines[idx:]
+                return
+            updated = trailing_lead_in_re.sub("", prev).rstrip()
+            if updated != prev:
+                if updated and updated[-1] not in "。！？!?….,;；":
+                    updated += "。"
+                lines[idx] = updated
+                if idx + 1 < len(lines):
+                    del lines[idx + 1:]
+
+        cleaned_lines: List[str] = []
+        for line in reply_content.splitlines():
+            if not inline_path_pattern.search(line):
+                cleaned_lines.append(line)
+                continue
+
+            original_stripped = line.strip()
+            tokenized = inline_path_pattern.sub(sentinel, line)
+            cleaned_line = inline_lead_in_before_path_re.sub("", tokenized)
+            cleaned_line = cleaned_line.replace(sentinel, "")
+            cleaned_line = re.sub(r"^\s*[-*•]\s*$", "", cleaned_line)
+            cleaned_line = re.sub(r"\s{2,}", " ", cleaned_line).strip()
+            # Clean duplicated punctuation left by removing inline path fragments
+            cleaned_line = re.sub(r"[,，;；]\s*([。！？!?])", r"\1", cleaned_line)
+            cleaned_line = re.sub(r"[:：]\s*$", "", cleaned_line).strip()
+
+            if not cleaned_line or cleaned_line in {"。", "，", "；", "、", "：", ":", ",", ";"}:
+                if original_stripped == line.strip():
+                    _cleanup_prev_lead_in(cleaned_lines)
+                continue
+            if standalone_lead_in_re.match(cleaned_line):
+                _cleanup_prev_lead_in(cleaned_lines)
+                continue
+            if local_path_pattern.search(cleaned_line):
+                _cleanup_prev_lead_in(cleaned_lines)
+                continue
+            cleaned_lines.append(cleaned_line)
+
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip()
+
+    @staticmethod
     def strip_media_links(reply_content: str) -> str:
         """剥除模型输出中冗余的视频、封面裸链接，保持最终文本整洁"""
         if not isinstance(reply_content, str):

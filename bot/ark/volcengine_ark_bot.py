@@ -152,8 +152,9 @@ class VolcengineArkBot(Bot):
                 pending_video_url = session.pending_video_url
                 response_query = self._add_pending_video_input(query, pending_video_url)
                 from bot.mcp.hub import mcp_hub
+                blender_mcp_enabled = bool(conf().get("blender_mcp_enabled", False))
                 has_mcp = (
-                    conf().get("blender_mcp_enabled", False)
+                    blender_mcp_enabled
                     or conf().get("kling_mcp_enabled", False)
                     or conf().get("unreal_mcp_enabled", False)
                     or conf().get("script_breakdown_mcp_enabled", False)
@@ -173,6 +174,10 @@ class VolcengineArkBot(Bot):
                 else:
                     response = self._create_response(session, response_query)
                 reply_text = self._extract_response_text(response)
+                if (media_info and media_info.get("image_paths")) or blender_mcp_enabled:
+                    from bot.mcp.hub import MCPHub
+
+                    reply_text = MCPHub.strip_local_file_paths(reply_text)
                 total_tokens = self._extract_response_total_tokens(response)
                 session.previous_response_id = getattr(response, "id", None)
                 session.remote_history_outdated = False
@@ -450,6 +455,12 @@ class VolcengineArkBot(Bot):
 
                 if not tool_calls:
                     captured_video = await mcp.finalize()
+                    blender_image_paths = mcp.state.get("blender_image_paths") or []
+                    if blender_image_paths:
+                        if not isinstance(captured_video, dict):
+                            captured_video = {}
+                        captured_video["image_paths"] = blender_image_paths
+                        captured_video.setdefault("source_model", "Blender MCP")
                     mcp_file_response = mcp.state.get("function_response")
                     return response, captured_video, mcp_file_response
 

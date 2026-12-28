@@ -83,13 +83,13 @@ available_setting = {
     "anthropic_timeout": 300,  # Claude API 总请求超时时间（秒）
     "anthropic_connect_timeout": 15,  # Claude API 建立连接/握手超时时间（秒）
     "claude_max_tokens": 8192,  # Claude 模型单次回复/工具调用最大生成输出 Token 数
-    # Blender MCP（通过 Claude Messages API 调用本地 stdio Server）
-    "blender_mcp_enabled": False,
-    "blender_mcp_command": "",
-    "blender_mcp_args": ["-m", "blmcp"],
-    "blender_mcp_cwd": "",
-    "blender_mcp_max_tool_rounds": 8,
-    "blender_mcp_lock_timeout": 60,  # Blender 进程独占等待超时秒数
+    # Blender MCP（通过 Bot 调用本地 stdio Server）
+    "blender_mcp_enabled": False,  # 是否启用 Blender MCP
+    "blender_mcp_command": "",  # MCP 服务启动程序的绝对路径
+    "blender_mcp_args": "",  # MCP 服务启动参数列表
+    "blender_mcp_cwd": "",  # MCP 服务工作目录
+    "blender_mcp_max_tool_rounds": "",  # 单条消息内允许的最大工具调用轮数
+    "blender_mcp_lock_timeout": "",  # 等待 Blender 独占锁的超时秒数
     # 公共 MCP 配置
     "mcp_tool_retries": 3,  # MCP 工具调用重试次数
     "mcp_max_result_chars": 40000,  # 单次 MCP 工具结果最大字符截断限制
