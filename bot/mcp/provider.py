@@ -1,11 +1,247 @@
 # encoding:utf-8
 from abc import ABC, abstractmethod
+import ast
+import base64
 import contextlib
 import json
-from typing import Any, Dict, List, Optional, Tuple
+import os
+import re
+import shutil
+import time
+import uuid
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from common.log import logger
+from common.tmp_dir import get_response_dir
 from config import conf
+
+
+SUPPORTED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+OUTPUT_PATH_KEYS = {
+    "output",
+    "output_path",
+    "filepath",
+    "file_path",
+    "path",
+    "filename",
+    "file_name",
+    "render_path",
+    "image_path",
+    "saved_path",
+    "out_path",
+    "screenshot_path",
+}
+_IMAGE_PATH_PATTERN = re.compile(
+    r"(?:(?<![A-Za-z])[A-Za-z]:(?:\\{1,4}|/)|(?<![A-Za-z0-9/_.-])/(?!/))[^\r\n\"'<>|`]*?\.(?:png|jpe?g|webp)(?=$|[\s\\\"'<>|`),.;:])",
+    flags=re.IGNORECASE,
+)
+_MIME_EXTENSION_MAP = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+}
+_WRAPPER_STRING_KEYS = {"returnvalue", "return_value", "result", "value"}
+
+
+def _try_parse_structured_text(text: str) -> Any:
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped or not stripped.startswith(("{", "[", '"', "'")):
+        return None
+    try:
+        return json.loads(stripped)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        try:
+            return ast.literal_eval(stripped)
+        except (SyntaxError, ValueError):
+            return None
+
+
+def normalize_local_image_path(raw_path: str) -> str:
+    """标准化本地图片路径，兼容 Windows 正反斜杠、JSON 转义及 file:// URI，并排除 http(s) URL。"""
+    if not isinstance(raw_path, str):
+        return ""
+    path = raw_path.strip().strip("`\"'")
+    path = path.rstrip(".,;:)")
+    if not path:
+        return ""
+    if path.lower().startswith("file:///"):
+        rest = path[8:]
+        path = rest if re.match(r"^[A-Za-z]:[\\/]", rest) else "/" + rest
+    elif path.lower().startswith("file://"):
+        path = path[7:]
+    if re.match(r"^https?://", path, flags=re.IGNORECASE):
+        return ""
+    if path.startswith("\\\\") and not re.match(r"^\\\\[A-Za-z]:", path):
+        cleaned = "\\\\" + re.sub(r"\\{2,}", r"\\", path[2:])
+    else:
+        cleaned = re.sub(r"\\{2,}", r"\\", path)
+    return os.path.normpath(cleaned)
+
+
+def extract_image_paths_from_obj(obj: Any, _depth: int = 0) -> Iterable[str]:
+    """递归提取字典/列表中常见输出路径字段里的本地路径，并自动解包嵌套 JSON/字典字符串。"""
+    if _depth > 4:
+        return
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            key_lower = str(key).lower()
+            if isinstance(value, (dict, list)):
+                yield from extract_image_paths_from_obj(value, _depth=_depth + 1)
+                continue
+            if not isinstance(value, str):
+                continue
+            nested = _try_parse_structured_text(value)
+            if isinstance(nested, (dict, list)):
+                yield from extract_image_paths_from_obj(nested, _depth=_depth + 1)
+                continue
+            unwrapped = nested if isinstance(nested, str) else value
+            if key_lower in OUTPUT_PATH_KEYS:
+                normalized = normalize_local_image_path(unwrapped)
+                if normalized:
+                    yield normalized
+            elif key_lower in _WRAPPER_STRING_KEYS:
+                for match in _IMAGE_PATH_PATTERN.findall(unwrapped):
+                    normalized = normalize_local_image_path(match)
+                    if normalized:
+                        yield normalized
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                yield from extract_image_paths_from_obj(item, _depth=_depth + 1)
+            elif isinstance(item, str):
+                nested = _try_parse_structured_text(item)
+                if isinstance(nested, (dict, list)):
+                    yield from extract_image_paths_from_obj(nested, _depth=_depth + 1)
+
+
+def extract_image_paths_from_text(text: str) -> List[str]:
+    """从 JSON（含多层转义嵌套）、Python 字面量字典或普通文本中提取本地图片路径。"""
+    if not isinstance(text, str) or not text.strip():
+        return []
+    paths: List[str] = []
+    parsed = _try_parse_structured_text(text)
+    if isinstance(parsed, (dict, list)):
+        paths.extend(extract_image_paths_from_obj(parsed))
+    elif isinstance(parsed, str) and parsed != text:
+        paths.extend(extract_image_paths_from_text(parsed))
+    if not paths:
+        for match in _IMAGE_PATH_PATTERN.findall(text):
+            normalized = normalize_local_image_path(match)
+            if normalized:
+                paths.append(normalized)
+    return paths
+
+
+def extract_image_paths_from_result(
+    raw_result: Any,
+    extra_paths: Optional[Iterable[str]] = None,
+) -> List[str]:
+    """从 MCP 返回结果（structured_content + content text blocks）提取去重后的候选本地路径。"""
+    paths: List[str] = []
+    for candidate in extra_paths or []:
+        if isinstance(candidate, str):
+            normalized = normalize_local_image_path(candidate)
+            if normalized:
+                paths.append(normalized)
+
+    for key in ("structured_content", "structuredContent"):
+        structured = getattr(raw_result, key, None)
+        if isinstance(structured, (dict, list)):
+            paths.extend(extract_image_paths_from_obj(structured))
+
+    for block in getattr(raw_result, "content", []) or []:
+        text = block.get("text", "") if isinstance(block, dict) else getattr(block, "text", "")
+        if isinstance(text, str):
+            paths.extend(extract_image_paths_from_text(text))
+
+    return list(dict.fromkeys(paths))
+
+
+def preserve_local_image(
+    source_path: str,
+    prefix: str,
+    state: Dict[str, Any],
+    state_key: str,
+    context: Optional[Dict[str, Any]] = None,
+    min_mtime: Optional[float] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """校验并复制本地图片到当前用户 response 目录，返回 (target_path, skip_reason)。"""
+    normalized_source = normalize_local_image_path(source_path)
+    if not normalized_source or not os.path.isfile(normalized_source):
+        return None, "file_not_found"
+
+    source_key = os.path.normcase(os.path.abspath(normalized_source))
+    captured_sources = state.setdefault("_captured_image_sources", set())
+    if source_key in captured_sources:
+        return None, "duplicate_source"
+
+    extension = os.path.splitext(normalized_source)[1].lower()
+    if extension not in SUPPORTED_IMAGE_EXTENSIONS:
+        return None, f"unsupported_extension:{extension}"
+
+    if min_mtime is not None:
+        try:
+            mtime = os.path.getmtime(normalized_source)
+        except OSError:
+            return None, "stat_failed"
+        if mtime < min_mtime:
+            return None, "mtime_older_than_call"
+
+    user_id = (context or {}).get("session_id") or "unknown"
+    response_dir = get_response_dir(conf().get("channel_type", "feishu"), user_id)
+    target_path = os.path.join(response_dir, f"{prefix}_{uuid.uuid4().hex}{extension}")
+    shutil.copy2(normalized_source, target_path)
+
+    captured_sources.add(source_key)
+    image_paths = state.setdefault(state_key, [])
+    if target_path not in image_paths:
+        image_paths.append(target_path)
+    return target_path, None
+
+
+def preserve_image_block(
+    block: Any,
+    prefix: str,
+    state: Dict[str, Any],
+    state_key: str,
+    context: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """将 MCP image content block（base64）保存为本地临时图片并返回路径。"""
+    if hasattr(block, "model_dump"):
+        block_dict = block.model_dump(exclude_none=True)
+    elif isinstance(block, dict):
+        block_dict = block
+    else:
+        return None
+
+    if block_dict.get("type") != "image":
+        return None
+    raw_data = block_dict.get("data")
+    if not isinstance(raw_data, str) or not raw_data.strip():
+        return None
+
+    mime_type = str(block_dict.get("mimeType") or block_dict.get("mime_type") or "image/png").lower()
+    extension = _MIME_EXTENSION_MAP.get(mime_type, ".png")
+    try:
+        image_bytes = base64.b64decode(raw_data)
+    except Exception:
+        return None
+    if not image_bytes:
+        return None
+
+    user_id = (context or {}).get("session_id") or "unknown"
+    response_dir = get_response_dir(conf().get("channel_type", "feishu"), user_id)
+    target_path = os.path.join(response_dir, f"{prefix}_{uuid.uuid4().hex}{extension}")
+    with open(target_path, "wb") as f:
+        f.write(image_bytes)
+
+    image_paths = state.setdefault(state_key, [])
+    if target_path not in image_paths:
+        image_paths.append(target_path)
+    return target_path
 
 
 def safe_conf_get(key: str, default: Any = None) -> Any:

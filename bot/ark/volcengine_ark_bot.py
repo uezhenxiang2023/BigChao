@@ -153,10 +153,11 @@ class VolcengineArkBot(Bot):
                 response_query = self._add_pending_video_input(query, pending_video_url)
                 from bot.mcp.hub import mcp_hub
                 blender_mcp_enabled = bool(conf().get("blender_mcp_enabled", False))
+                unreal_mcp_enabled = bool(conf().get("unreal_mcp_enabled", False))
                 has_mcp = (
                     blender_mcp_enabled
+                    or unreal_mcp_enabled
                     or conf().get("kling_mcp_enabled", False)
-                    or conf().get("unreal_mcp_enabled", False)
                     or conf().get("script_breakdown_mcp_enabled", False)
                     or mcp_hub.has_any_enabled(session_id)
                 )
@@ -174,7 +175,11 @@ class VolcengineArkBot(Bot):
                 else:
                     response = self._create_response(session, response_query)
                 reply_text = self._extract_response_text(response)
-                if (media_info and media_info.get("image_paths")) or blender_mcp_enabled:
+                if (
+                    (media_info and media_info.get("image_paths"))
+                    or blender_mcp_enabled
+                    or unreal_mcp_enabled
+                ):
                     from bot.mcp.hub import MCPHub
 
                     reply_text = MCPHub.strip_local_file_paths(reply_text)
@@ -455,12 +460,26 @@ class VolcengineArkBot(Bot):
 
                 if not tool_calls:
                     captured_video = await mcp.finalize()
-                    blender_image_paths = mcp.state.get("blender_image_paths") or []
-                    if blender_image_paths:
+                    captured_image_paths = []
+                    image_sources = []
+                    for state_key, source_label in (
+                        ("blender_image_paths", "Blender MCP"),
+                        ("unreal_image_paths", "Unreal MCP"),
+                    ):
+                        paths = mcp.state.get(state_key) or []
+                        if paths:
+                            captured_image_paths.extend(
+                                p for p in paths if p not in captured_image_paths
+                            )
+                            image_sources.append(source_label)
+                    if captured_image_paths:
                         if not isinstance(captured_video, dict):
                             captured_video = {}
-                        captured_video["image_paths"] = blender_image_paths
-                        captured_video.setdefault("source_model", "Blender MCP")
+                        captured_video["image_paths"] = captured_image_paths
+                        captured_video.setdefault(
+                            "source_model",
+                            image_sources[0] if len(image_sources) == 1 else " + ".join(image_sources),
+                        )
                     mcp_file_response = mcp.state.get("function_response")
                     return response, captured_video, mcp_file_response
 

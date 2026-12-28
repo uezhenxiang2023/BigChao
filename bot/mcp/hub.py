@@ -265,7 +265,7 @@ class MCPHub:
         )
         local_path_pattern = re.compile(raw_local_path, re.IGNORECASE)
         inline_path_pattern = re.compile(
-            rf"\[[^\]]*\]\(\s*(?:{raw_local_path})\s*\)"
+            rf"!?\[[^\]]*\]\(\s*(?:{raw_local_path})\s*\)"
             rf"|`\s*(?:file:///{0,2})?(?:(?:(?<![A-Za-z])[A-Za-z]:(?:\\\\|[\\/])|\\\\)[^`\r\n]+|(?<![A-Za-z0-9/_.-])/(?!/)[^`\r\n]+\.(?:png|jpe?g|webp|bmp|tiff?))\s*`"
             rf"|{raw_local_path}",
             re.IGNORECASE,
@@ -276,7 +276,7 @@ class MCPHub:
         lead_in_phrase = (
             r"(?:原图|渲染图|预览图|图片|成图|图|文件)?"
             r"(?:也|已|已经|同时|顺便|另行|默认|统一)?"
-            r"(?:保存在|保存到|保存于|存了一份在|存了一张在|存在|存到|存放在|输出到|输出至|输出在|写入到|写入了|已保存至|文件路径(?:为|是)?|输出路径(?:为|是)?|路径(?:为|是)?)"
+            r"(?:保存在|保存到|保存于|保存位置(?:为|是)?|存储位置(?:为|是)?|输出位置(?:为|是)?|存了一份在|存了一张在|存在|存到|存放在|输出到|输出至|输出在|写入到|写入了|已保存至|文件位置(?:为|是)?|文件路径(?:为|是)?|输出路径(?:为|是)?|路径(?:为|是)?)"
         )
         standalone_lead_in_re = re.compile(
             rf"^\s*[-*•]?\s*{lead_in_phrase}\s*[:：]?\s*$"
