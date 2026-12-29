@@ -84,7 +84,6 @@ available_setting = {
     "anthropic_connect_timeout": 15,  # Claude API 建立连接/握手超时时间（秒）
     "claude_max_tokens": 8192,  # Claude 模型单次回复/工具调用最大生成输出 Token 数
     # Blender MCP（通过 Bot 调用本地 stdio Server）
-    "blender_mcp_enabled": False,  # 是否启用 Blender MCP
     "blender_mcp_command": "",  # MCP 服务启动程序的绝对路径
     "blender_mcp_args": "",  # MCP 服务启动参数列表
     "blender_mcp_cwd": "",  # MCP 服务工作目录
@@ -94,7 +93,6 @@ available_setting = {
     "mcp_tool_retries": 3,  # MCP 工具调用重试次数
     "mcp_max_result_chars": 40000,  # 单次 MCP 工具结果最大字符截断限制
     # 可灵 MCP（通过 Streamable HTTP 调用官方 https://klingai.com/mcp 服务）
-    "kling_mcp_enabled": False,
     "kling_mcp_server_url": "https://klingai.com/mcp",
     "kling_mcp_redirect_port": 3344,
     "kling_mcp_max_tool_rounds": 20,
@@ -105,7 +103,6 @@ available_setting = {
     "dreamina_cli_command_timeout": 120,
     "dreamina_cli_wait_timeout": 620,
     # Unreal Engine MCP（连接本机 Unreal 编辑器内置的 Streamable HTTP 服务，编辑器需先启动）
-    "unreal_mcp_enabled": False,
     "unreal_mcp_url": "http://127.0.0.1:8000/mcp",
     "unreal_mcp_allowed_users": [],  # 允许使用 Unreal 的 session_id 列表；留空表示不限制
     "unreal_mcp_max_tool_rounds": 50,  # 单条消息内最多工具调用轮数

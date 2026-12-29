@@ -87,6 +87,26 @@ COMMANDS = {
         "alias": ["breakdown", "顺分场表"],
         "desc": "开启顺分场表功能",
     },
+    "dreamina": {
+        "alias": ["dreamina"],
+        "args": ["[on|off|status]"],
+        "desc": "切换即梦画布 CLI 创作入口",
+    },
+    "kling": {
+        "alias": ["kling"],
+        "args": ["[on|off|status]"],
+        "desc": "切换可灵 MCP 服务",
+    },
+    "blender": {
+        "alias": ["blender"],
+        "args": ["[on|off|status]"],
+        "desc": "切换 Blender MCP 服务",
+    },
+    "unreal": {
+        "alias": ["unreal"],
+        "args": ["[on|off|status]"],
+        "desc": "切换 Unreal MCP 服务",
+    },
     "image_model": {
     "alias": ["image_model", "图片模型"],
     "args": ["模型名"],
@@ -301,6 +321,7 @@ class Godcmd(Plugin):
                 isadmin = True
             ok = False
             result = "string"
+            direct_response = False
             if any(cmd in info["alias"] for info in COMMANDS.values()):
                 cmd = next(c for c, info in COMMANDS.items() if cmd in info["alias"])
                 if cmd == "auth":
@@ -435,6 +456,153 @@ class Godcmd(Plugin):
                     tool_state.toggle_breakdowning(user)
                     ok, result = True, text
                     logger.info(f'{text}, requester = {user}')
+                elif cmd == "dreamina":
+                    actions = {
+                        "on": True,
+                        "open": True,
+                        "开启": True,
+                        "打开": True,
+                        "off": False,
+                        "close": False,
+                        "关闭": False,
+                    }
+                    if len(args) > 1:
+                        ok, result = False, "用法：#dreamina [on|off|status]；不带参数时切换开关。"
+                    elif args and args[0].lower() not in actions and args[0].lower() not in {"status", "状态"}:
+                        ok, result = False, "用法：#dreamina [on|off|status]；不带参数时切换开关。"
+                    elif args and args[0].lower() in {"status", "状态"}:
+                        enabled = model_state.is_dreamina_cli_enabled(user)
+                        ok, result = True, f"即梦画布 CLI 创作入口当前{'已开启' if enabled else '已关闭'}。"
+                    else:
+                        set_dreamina_cli_enabled = getattr(channel, "set_dreamina_cli_enabled", None)
+                        if not callable(set_dreamina_cli_enabled):
+                            ok, result = False, "#dreamina 开关目前仅支持飞书通道。"
+                        else:
+                            if args:
+                                enabled = actions[args[0].lower()]
+                            else:
+                                enabled = not model_state.is_dreamina_cli_enabled(user)
+                            set_dreamina_cli_enabled(user, enabled, source="command")
+                            direct_response = True
+                elif cmd == "kling":
+                    actions = {
+                        "on": True,
+                        "open": True,
+                        "开启": True,
+                        "打开": True,
+                        "off": False,
+                        "close": False,
+                        "关闭": False,
+                    }
+                    if len(args) > 1:
+                        ok, result = False, "用法：#kling [on|off|status]；不带参数时切换开关。"
+                    elif args and args[0].lower() not in actions and args[0].lower() not in {"status", "状态"}:
+                        ok, result = False, "用法：#kling [on|off|status]；不带参数时切换开关。"
+                    elif args and args[0].lower() in {"status", "状态"}:
+                        enabled = model_state.is_kling_mcp_enabled(user)
+                        ok, result = True, f"可灵 MCP 服务当前{'已开启' if enabled else '已关闭'}。"
+                    else:
+                        set_kling_mcp_enabled = getattr(channel, "set_kling_mcp_enabled", None)
+                        if args:
+                            enabled = actions[args[0].lower()]
+                        else:
+                            enabled = not model_state.is_kling_mcp_enabled(user)
+                        if callable(set_kling_mcp_enabled):
+                            set_kling_mcp_enabled(user, enabled, source="command")
+                            direct_response = True
+                        elif enabled:
+                            already_enabled = model_state.is_kling_mcp_enabled(user)
+                            model_state.enable_kling_mcp(user)
+                            context = e_context.get("context")
+
+                            def notify_kling_auth(url):
+                                if context is not None:
+                                    channel.send(
+                                        Reply(
+                                            ReplyType.TEXT,
+                                            f"【可灵 MCP 授权】请点击以下链接完成可灵账号授权：\n{url}",
+                                        ),
+                                        context,
+                                    )
+
+                            from bot.kling.kling_mcp_auth import trigger_kling_auth_if_needed
+                            auth_started = trigger_kling_auth_if_needed(
+                                open_browser=False,
+                                notify_channel_fn=notify_kling_auth,
+                            )
+                            if auth_started:
+                                direct_response = True
+                            else:
+                                ok, result = True, (
+                                    "可灵 MCP 服务已保持开启。" if already_enabled else "可灵 MCP 服务已开启。"
+                                )
+                        else:
+                            model_state.disable_kling_mcp(user)
+                            ok, result = True, "可灵 MCP 服务已关闭。"
+                elif cmd == "blender":
+                    actions = {
+                        "on": True,
+                        "open": True,
+                        "开启": True,
+                        "打开": True,
+                        "off": False,
+                        "close": False,
+                        "关闭": False,
+                    }
+                    if len(args) > 1:
+                        ok, result = False, "用法：#blender [on|off|status]；不带参数时切换开关。"
+                    elif args and args[0].lower() not in actions and args[0].lower() not in {"status", "状态"}:
+                        ok, result = False, "用法：#blender [on|off|status]；不带参数时切换开关。"
+                    elif args and args[0].lower() in {"status", "状态"}:
+                        enabled = model_state.is_blender_mcp_enabled(user)
+                        ok, result = True, f"Blender MCP 服务当前{'已开启' if enabled else '已关闭'}。"
+                    else:
+                        set_blender_mcp_enabled = getattr(channel, "set_blender_mcp_enabled", None)
+                        if args:
+                            enabled = actions[args[0].lower()]
+                        else:
+                            enabled = not model_state.is_blender_mcp_enabled(user)
+                        if callable(set_blender_mcp_enabled):
+                            set_blender_mcp_enabled(user, enabled, source="command")
+                            direct_response = True
+                        elif enabled:
+                            model_state.enable_blender_mcp(user)
+                            ok, result = True, "Blender MCP 服务已开启。"
+                        else:
+                            model_state.disable_blender_mcp(user)
+                            ok, result = True, "Blender MCP 服务已关闭。"
+                elif cmd == "unreal":
+                    actions = {
+                        "on": True,
+                        "open": True,
+                        "开启": True,
+                        "打开": True,
+                        "off": False,
+                        "close": False,
+                        "关闭": False,
+                    }
+                    if len(args) > 1:
+                        ok, result = False, "用法：#unreal [on|off|status]；不带参数时切换开关。"
+                    elif args and args[0].lower() not in actions and args[0].lower() not in {"status", "状态"}:
+                        ok, result = False, "用法：#unreal [on|off|status]；不带参数时切换开关。"
+                    elif args and args[0].lower() in {"status", "状态"}:
+                        enabled = model_state.is_unreal_mcp_enabled(user)
+                        ok, result = True, f"Unreal MCP 服务当前{'已开启' if enabled else '已关闭'}。"
+                    else:
+                        set_unreal_mcp_enabled = getattr(channel, "set_unreal_mcp_enabled", None)
+                        if args:
+                            enabled = actions[args[0].lower()]
+                        else:
+                            enabled = not model_state.is_unreal_mcp_enabled(user)
+                        if callable(set_unreal_mcp_enabled):
+                            set_unreal_mcp_enabled(user, enabled, source="command")
+                            direct_response = True
+                        elif enabled:
+                            model_state.enable_unreal_mcp(user)
+                            ok, result = True, "Unreal MCP 服务已开启。"
+                        else:
+                            model_state.disable_unreal_mcp(user)
+                            ok, result = True, "Unreal MCP 服务已关闭。"
                 elif cmd == "duration":
                     if len(args) == 0:
                         video_duration = video_state.get_video_duration(user)
@@ -523,7 +691,7 @@ class Godcmd(Plugin):
                         else:
                             model_state.toggle_video_model(user, args[0])
                             ok, result = True, "视频模型已切换为：" + args[0]
-                            if conf().get("kling_mcp_enabled") and (args[0] in const.KLING_VIDEO_LIST or args[0] == const.KLING_V3_OMNI):
+                            if model_state.is_kling_mcp_enabled(user) and (args[0] in const.KLING_VIDEO_LIST or args[0] == const.KLING_V3_OMNI):
                                 from bot.kling.kling_mcp_auth import trigger_kling_auth_if_needed
                                 channel = e_context.get("channel")
                                 context = e_context.get("context")
@@ -652,13 +820,14 @@ class Godcmd(Plugin):
                     return
                 ok, result = False, f"未知指令：{cmd}\n查看指令列表请输入#help \n"
 
-            reply = Reply()
-            if ok:
-                reply.type = ReplyType.INFO
-            else:
-                reply.type = ReplyType.TEXT
-            reply.content = result
-            e_context["reply"] = reply
+            if not direct_response:
+                reply = Reply()
+                if ok:
+                    reply.type = ReplyType.INFO
+                else:
+                    reply.type = ReplyType.TEXT
+                reply.content = result
+                e_context["reply"] = reply
 
             e_context.action = EventAction.BREAK_PASS  # 事件结束，并跳过处理context的默认逻辑
         elif not self.isrunning:

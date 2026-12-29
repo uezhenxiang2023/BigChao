@@ -532,7 +532,7 @@ class GoogleGeminiBot(Bot):
                 if self._use_interactions_api():
                     return self._reply_with_interactions(query, context, session_id, resquest_contents, request_warnings)
 
-                if self._is_mcp_enabled() and not self.stream:
+                if self._is_mcp_enabled(session_id) and not self.stream:
                     mcp_reply = self._chat_with_mcp(query, context, session_id, resquest_contents, request_warnings)
                     if mcp_reply is not None:
                         return mcp_reply
@@ -897,12 +897,12 @@ class GoogleGeminiBot(Bot):
             self.sessions.session_reply(final_text, session_id)
             return Reply(ReplyType.TEXT, reply_text)
 
-    def _is_mcp_enabled(self) -> bool:
+    def _is_mcp_enabled(self, session_id) -> bool:
         return any([
             safe_conf_get("script_breakdown_mcp_enabled", False),
-            safe_conf_get("blender_mcp_enabled", False),
-            safe_conf_get("unreal_mcp_enabled", False),
-            safe_conf_get("kling_mcp_enabled", False),
+            model_state.is_blender_mcp_enabled(session_id),
+            model_state.is_unreal_mcp_enabled(session_id),
+            model_state.is_kling_mcp_enabled(session_id),
         ])
 
     def _chat_with_mcp(self, query, context, session_id, request_contents, request_warnings):

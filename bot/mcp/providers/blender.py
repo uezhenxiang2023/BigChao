@@ -16,6 +16,7 @@ from bot.mcp.provider import (
     safe_conf_get,
 )
 from common.log import logger
+from common.model_status import model_state
 
 
 class BlenderProvider(MCPProvider):
@@ -31,9 +32,14 @@ class BlenderProvider(MCPProvider):
     _MTIME_SKEW_TOLERANCE_SECONDS = 2.0
 
     def enabled(self) -> bool:
-        return bool(safe_conf_get("blender_mcp_enabled", False))
+        return any(
+            isinstance(state, dict) and state.get("blender_mcp_enabled")
+            for state in model_state._model_states.values()
+        )
 
     async def ready(self, session_id: Optional[str] = None) -> bool:
+        if not session_id or not model_state.is_blender_mcp_enabled(session_id):
+            return False
         cmd = safe_conf_get("blender_mcp_command")
         if not cmd:
             return False

@@ -6,17 +6,24 @@ from bot.kling.kling_mcp_auth import get_kling_oauth_manager
 from bot.kling.kling_mcp_client import KlingMCPClient
 from bot.mcp.provider import MCPProvider, safe_conf_get, serialize_mcp_result
 from common.log import logger
-from config import conf
+from common.model_status import model_state
 
 
 class KlingProvider(MCPProvider):
     name = "kling"
 
     def enabled(self) -> bool:
-        return bool(safe_conf_get("kling_mcp_enabled", False))
+        return any(
+            isinstance(state, dict) and state.get("kling_mcp_enabled")
+            for state in model_state._model_states.values()
+        )
 
     async def ready(self, session_id: Optional[str] = None) -> bool:
-        return get_kling_oauth_manager().has_valid_tokens()
+        return bool(
+            session_id
+            and model_state.is_kling_mcp_enabled(session_id)
+            and get_kling_oauth_manager().has_valid_tokens()
+        )
 
     def connect(self):
         client = KlingMCPClient()

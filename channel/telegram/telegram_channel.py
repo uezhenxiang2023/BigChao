@@ -408,7 +408,7 @@ class TelegramChannel(ChatChannel):
                 return
             target_model = self._MEDIA_MODEL_DICT[target_button]
             model_state.toggle_video_model(chat_id, target_model)
-            if conf().get("kling_mcp_enabled") and (target_model in const.KLING_VIDEO_LIST or target_model == const.KLING_V3_OMNI):
+            if model_state.is_kling_mcp_enabled(chat_id) and (target_model in const.KLING_VIDEO_LIST or target_model == const.KLING_V3_OMNI):
                 from bot.kling.kling_mcp_auth import trigger_kling_auth_if_needed
                 trigger_kling_auth_if_needed(
                     notify_channel_fn=lambda url: asyncio.create_task(

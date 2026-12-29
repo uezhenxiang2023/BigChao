@@ -80,7 +80,7 @@ class VolcengineArkBot(Bot):
             )
 
             media_contents = []
-            kling_mcp_enabled = conf().get("kling_mcp_enabled", False)
+            kling_mcp_enabled = model_state.is_kling_mcp_enabled(session_id)
             dreamina_cli_enabled = model_state.is_dreamina_cli_enabled(session_id)
             dreamina_reference_media = []
             if dreamina_cli_enabled:
@@ -152,12 +152,12 @@ class VolcengineArkBot(Bot):
                 pending_video_url = session.pending_video_url
                 response_query = self._add_pending_video_input(query, pending_video_url)
                 from bot.mcp.hub import mcp_hub
-                blender_mcp_enabled = bool(conf().get("blender_mcp_enabled", False))
-                unreal_mcp_enabled = bool(conf().get("unreal_mcp_enabled", False))
+                blender_mcp_enabled = model_state.is_blender_mcp_enabled(session_id)
+                unreal_mcp_enabled = model_state.is_unreal_mcp_enabled(session_id)
                 has_mcp = (
                     blender_mcp_enabled
                     or unreal_mcp_enabled
-                    or conf().get("kling_mcp_enabled", False)
+                    or model_state.is_kling_mcp_enabled(session_id)
                     or conf().get("script_breakdown_mcp_enabled", False)
                     or mcp_hub.has_any_enabled(session_id)
                 )

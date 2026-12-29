@@ -20,6 +20,9 @@ class UserModelState:
                 'video_mode': conf().get('video_mode', 'FirstLast'),
                 'watermark': conf().get('watermark', True),
                 'dreamina_cli_enabled': False,
+                'kling_mcp_enabled': False,
+                'blender_mcp_enabled': False,
+                'unreal_mcp_enabled': False,
             }
         return self._model_states[user_id]
     
@@ -125,6 +128,48 @@ class UserModelState:
     def disable_dreamina_cli(self, user_id):
         """用户选择其他生成后端时退出即梦画布 CLI 入口。"""
         self.__get_model_state__(user_id)['dreamina_cli_enabled'] = False
+        return False
+
+    def enable_kling_mcp(self, user_id):
+        """将可灵 MCP 服务限定为当前用户会话启用。"""
+        self.__get_model_state__(user_id)['kling_mcp_enabled'] = True
+        return True
+
+    def is_kling_mcp_enabled(self, user_id):
+        """检查当前用户会话是否已启用可灵 MCP 服务。"""
+        return bool(self.__get_model_state__(user_id).get('kling_mcp_enabled', False))
+
+    def disable_kling_mcp(self, user_id):
+        """关闭当前用户会话的可灵 MCP 服务。"""
+        self.__get_model_state__(user_id)['kling_mcp_enabled'] = False
+        return False
+
+    def enable_blender_mcp(self, user_id):
+        """将 Blender MCP 服务限定为当前用户会话启用。"""
+        self.__get_model_state__(user_id)['blender_mcp_enabled'] = True
+        return True
+
+    def is_blender_mcp_enabled(self, user_id):
+        """检查当前用户会话是否已启用 Blender MCP 服务。"""
+        return bool(self.__get_model_state__(user_id).get('blender_mcp_enabled', False))
+
+    def disable_blender_mcp(self, user_id):
+        """关闭当前用户会话的 Blender MCP 服务。"""
+        self.__get_model_state__(user_id)['blender_mcp_enabled'] = False
+        return False
+
+    def enable_unreal_mcp(self, user_id):
+        """将 Unreal MCP 服务限定为当前用户会话启用。"""
+        self.__get_model_state__(user_id)['unreal_mcp_enabled'] = True
+        return True
+
+    def is_unreal_mcp_enabled(self, user_id):
+        """检查当前用户会话是否已启用 Unreal MCP 服务。"""
+        return bool(self.__get_model_state__(user_id).get('unreal_mcp_enabled', False))
+
+    def disable_unreal_mcp(self, user_id):
+        """关闭当前用户会话的 Unreal MCP 服务。"""
+        self.__get_model_state__(user_id)['unreal_mcp_enabled'] = False
         return False
     
     def clear_model_state(self, user_id):

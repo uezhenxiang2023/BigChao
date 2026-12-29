@@ -118,9 +118,9 @@ class ClaudeAIBot(Bot):
 
             from bot.mcp.hub import mcp_hub
             has_mcp = (
-                conf().get("blender_mcp_enabled", False)
-                or conf().get("kling_mcp_enabled", False)
-                or conf().get("unreal_mcp_enabled", False)
+                model_state.is_blender_mcp_enabled(session_id)
+                or model_state.is_kling_mcp_enabled(session_id)
+                or model_state.is_unreal_mcp_enabled(session_id)
                 or conf().get("script_breakdown_mcp_enabled", False)
                 or mcp_hub.has_any_enabled(session_id)
             )

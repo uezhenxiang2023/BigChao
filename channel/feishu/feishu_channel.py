@@ -186,7 +186,7 @@ class FeiShuChanel(ChatChannel):
     # https://open.feishu.cn/document/client-docs/bot-v3/events/menu
     def _ensure_kling_mcp_enabled(self, open_id: str, status_message: str, already_enabled: bool = False) -> None:
         """Enable Kling MCP idempotently and start OAuth only when needed."""
-        conf()["kling_mcp_enabled"] = True
+        model_state.enable_kling_mcp(open_id)
         from bot.kling.kling_mcp_auth import trigger_kling_auth_if_needed
 
         def send_auth_msg(url: str):
@@ -212,28 +212,99 @@ class FeiShuChanel(ChatChannel):
             open_id,
         )
 
+    def _toggle_kling_mcp(self, open_id: str, source: str) -> None:
+        enabled = not model_state.is_kling_mcp_enabled(open_id)
+        self.set_kling_mcp_enabled(open_id, enabled, source=source)
+
+    def set_kling_mcp_enabled(self, open_id: str, enabled: bool, source: str = "command") -> None:
+        """Set the current user's Kling MCP state and start authorization when enabling."""
+        already_enabled = model_state.is_kling_mcp_enabled(open_id)
+        if enabled:
+            logger.info("[Lark] enable Kling MCP, requester=%s, source=%s", open_id, source)
+            self._ensure_kling_mcp_enabled(
+                open_id,
+                "",
+                already_enabled=already_enabled,
+            )
+            return
+
+        model_state.disable_kling_mcp(open_id)
+        self.send_text("[INFO]\n可灵 MCP 服务已关闭", open_id)
+        logger.info("[Lark] disable Kling MCP, requester=%s, source=%s", open_id, source)
+
+    def _toggle_blender_mcp(self, open_id: str, source: str) -> None:
+        enabled = not model_state.is_blender_mcp_enabled(open_id)
+        self.set_blender_mcp_enabled(open_id, enabled, source=source)
+
+    def set_blender_mcp_enabled(self, open_id: str, enabled: bool, source: str = "command") -> None:
+        """Set Blender MCP availability for the current user's session."""
+        if enabled:
+            model_state.enable_blender_mcp(open_id)
+            self.send_text("[INFO]\nBlender MCP 服务已开启", open_id)
+            logger.info("[Lark] enable Blender MCP, requester=%s, source=%s", open_id, source)
+        else:
+            model_state.disable_blender_mcp(open_id)
+            self.send_text("[INFO]\nBlender MCP 服务已关闭", open_id)
+            logger.info("[Lark] disable Blender MCP, requester=%s, source=%s", open_id, source)
+
+    def _toggle_unreal_mcp(self, open_id: str, source: str) -> None:
+        enabled = not model_state.is_unreal_mcp_enabled(open_id)
+        self.set_unreal_mcp_enabled(open_id, enabled, source=source)
+
+    def set_unreal_mcp_enabled(self, open_id: str, enabled: bool, source: str = "command") -> None:
+        """Set Unreal MCP availability for the current user's session."""
+        if enabled:
+            model_state.enable_unreal_mcp(open_id)
+            from bot.unreal.unreal_mcp_client import UnrealMCPClient
+
+            client = UnrealMCPClient()
+            is_ready = client.is_ready()
+            allowed = client.is_session_allowed(open_id)
+            tip_parts = []
+            if not is_ready:
+                tip_parts.append("检测到本机 Unreal 编辑器尚未连接（请确认 Unreal 编辑器已启动且已开启 MCP 插件，默认端口 8000）")
+            if not allowed:
+                tip_parts.append("当前用户不在 `unreal_mcp_allowed_users` 白名单中")
+            tip = f"\n\n💡 提示：{'; '.join(tip_parts)}" if tip_parts else ""
+            self.send_text(f"[INFO]\nUnreal MCP 服务已开启{tip}", open_id)
+            logger.info(
+                "[Lark] enable Unreal MCP, is_ready=%s, allowed=%s, requester=%s, source=%s",
+                is_ready,
+                allowed,
+                open_id,
+                source,
+            )
+        else:
+            model_state.disable_unreal_mcp(open_id)
+            self.send_text("[INFO]\nUnreal MCP 服务已关闭", open_id)
+            logger.info("[Lark] disable Unreal MCP, requester=%s, source=%s", open_id, source)
+
     def _toggle_dreamina_cli(self, open_id: str, button_name: str) -> None:
         """Toggle the per-user Dreamina CLI state from either menu button."""
-        if model_state.is_dreamina_cli_enabled(open_id):
+        enabled = not model_state.is_dreamina_cli_enabled(open_id)
+        self.set_dreamina_cli_enabled(open_id, enabled, source=button_name)
+
+    def set_dreamina_cli_enabled(self, open_id: str, enabled: bool, source: str = "command") -> None:
+        """Set the per-user Dreamina CLI state and start authorization when enabling."""
+        if not enabled:
             model_state.disable_dreamina_cli(open_id)
             self.send_text("[INFO]\n即梦创作入口已关闭", open_id)
             logger.info(
-                "[Lark] disable Dreamina CLI, requester=%s, button=%s",
+                "[Lark] disable Dreamina CLI, requester=%s, source=%s",
                 open_id,
-                button_name,
+                source,
             )
             return
 
         logger.info(
-            "[Lark] enable Dreamina CLI, requester=%s, button=%s",
+            "[Lark] enable Dreamina CLI, requester=%s, source=%s",
             open_id,
-            button_name,
+            source,
         )
-        self._ensure_dreamina_cli_enabled(open_id, button_name)
+        self._ensure_dreamina_cli_enabled(open_id, source)
 
-    def _ensure_dreamina_cli_enabled(self, open_id: str, button_name: str) -> None:
+    def _ensure_dreamina_cli_enabled(self, open_id: str, source: str) -> None:
         """Both SeedDream and SeedDance buttons activate the same CLI backend."""
-        model_state.enable_dreamina_cli(open_id)
         from bot.dreamina.dreamina_cli_client import (
             DreaminaCliClient,
             extract_challenge,
@@ -243,14 +314,16 @@ class FeiShuChanel(ChatChannel):
 
         client = DreaminaCliClient()
         if not client.is_installed():
+            model_state.disable_dreamina_cli(open_id)
             self.send_text(
-                "[INFO]\n即梦创作入口已切换，但当前应用环境找不到 dreamina-canvas CLI。"
+                "[INFO]\n无法开启即梦创作入口：当前应用环境找不到 dreamina-canvas CLI。"
                 "请在运行应用的系统用户环境安装 CLI，或配置 dreamina_cli_path。",
                 open_id,
             )
-            logger.warning("[Lark] Dreamina CLI missing, requester=%s, button=%s", open_id, button_name)
+            logger.warning("[Lark] Dreamina CLI missing, requester=%s, source=%s", open_id, source)
             return
 
+        model_state.enable_dreamina_cli(open_id)
         with self._dreamina_auth_lock:
             login_pending = client.profile in self._dreamina_auth_pending
         if login_pending:
@@ -284,7 +357,7 @@ class FeiShuChanel(ChatChannel):
                         "[INFO]\n即梦账号已就绪。现在可以直接发送画图或视频需求。",
                         open_id,
                     )
-                    logger.info("[Lark] Dreamina CLI enabled, requester=%s, button=%s", open_id, button_name)
+                    logger.info("[Lark] Dreamina CLI enabled, requester=%s, source=%s", open_id, source)
                     return
 
                 login = client.auth_login()
@@ -293,7 +366,7 @@ class FeiShuChanel(ChatChannel):
                     detail = safe_error_message(login.payload if login.payload else account.payload)
                     self.send_text(
                         "[INFO]\n即梦创作入口已开启，但 CLI 授权暂不可用。"
-                        f"请稍后重试；排查信息：{detail}",
+                        f"请稍后重试 #dreamina on；排查信息：{detail}",
                         open_id,
                     )
                     logger.warning(
@@ -315,7 +388,7 @@ class FeiShuChanel(ChatChannel):
 
                 result = client.auth_wait(challenge["device_code"], timeout="5m")
                 if result.is_error:
-                    message = "即梦账号授权未完成。请点击 SeedDream 或 SeedDance 再试一次。"
+                    message = "即梦账号授权未完成。请重试 #dreamina on 或点击 SeedDream/SeedDance。"
                     call_id = invocation_id(result.payload)
                     if call_id:
                         message += f"\n排查编号：{call_id}"
@@ -324,7 +397,7 @@ class FeiShuChanel(ChatChannel):
                 self.send_text(f"[INFO]\n{message}", open_id)
             except Exception:
                 logger.exception("[Lark] Dreamina CLI auth wait failed, requester=%s", open_id)
-                self.send_text("[INFO]\n即梦账号授权等待失败，请重新点击 SeedDream 或 SeedDance。", open_id)
+                self.send_text("[INFO]\n即梦账号授权等待失败，请重试 #dreamina on 或点击 SeedDream/SeedDance。", open_id)
             finally:
                 with self._dreamina_auth_lock:
                     self._dreamina_auth_pending.discard(client.profile)
@@ -402,18 +475,7 @@ class FeiShuChanel(ChatChannel):
                 f'[Lark] set API image model to {const.KLING_V3_OMNI.upper()} '
                 f'(effective for API calls only), requester={open_id}'
             )
-            kling_mcp_enabled = not conf().get("kling_mcp_enabled", False)
-            conf()["kling_mcp_enabled"] = kling_mcp_enabled
-            if kling_mcp_enabled:
-                logger.info(f'[Lark] enable Kling MCP, requester={open_id}')
-                self._ensure_kling_mcp_enabled(
-                    open_id,
-                    "",
-                    already_enabled=False,
-                )
-            else:
-                self.send_text("[INFO]\n可灵 MCP 服务已关闭", open_id)
-                logger.info(f'[Lark] disable Kling MCP, requester={open_id}')
+            self._toggle_kling_mcp(open_id, event_key)
         elif event_key == 'GPTImage':
             model_state.toggle_image_model(open_id, const.GPT_IMAGE_2)
             self.send_text(f"[INFO]\n图片模型已切换为：{const.GPT_IMAGE_2}", open_id)
@@ -438,18 +500,7 @@ class FeiShuChanel(ChatChannel):
                 f'[Lark] set API video model to {const.KLING_4.upper()} '
                 f'(effective for API calls only), requester={open_id}'
             )
-            kling_mcp_enabled = not conf().get("kling_mcp_enabled", False)
-            conf()["kling_mcp_enabled"] = kling_mcp_enabled
-            if kling_mcp_enabled:
-                logger.info(f'[Lark] enable Kling MCP, requester={open_id}')
-                self._ensure_kling_mcp_enabled(
-                    open_id,
-                    "",
-                    already_enabled=False,
-                )
-            else:
-                self.send_text("[INFO]\n可灵 MCP 服务已关闭", open_id)
-                logger.info(f'[Lark] disable Kling MCP, requester={open_id}')
+            self._toggle_kling_mcp(open_id, event_key)
         elif event_key == 'Veo':
             model_state.toggle_video_model(open_id, const.VEO_31)
             self.send_text(f"[INFO]\n视频模型已切换为：{const.VEO_31}", open_id)
@@ -463,33 +514,9 @@ class FeiShuChanel(ChatChannel):
             self.send_text(f"[INFO]\n视频模型已切换为：{const.LUMA_RAY_32}", open_id)
             logger.info(f'[Lark] switch video model to {const.LUMA_RAY_32.upper()}, requester={open_id}')
         elif event_key == 'Blender':
-            blender_mcp_enabled = not conf().get("blender_mcp_enabled", False)
-            conf()["blender_mcp_enabled"] = blender_mcp_enabled
-            if blender_mcp_enabled:
-                self.send_text("[INFO]\nBlender MCP 服务已开启", open_id)
-                logger.info(f'[Lark] enable Blender MCP, requester={open_id}')
-            else:
-                self.send_text("[INFO]\nBlender MCP 服务已关闭", open_id)
-                logger.info(f'[Lark] disable Blender MCP, requester={open_id}')
+            self._toggle_blender_mcp(open_id, event_key)
         elif event_key in ('Unreal', 'unreal'):
-            unreal_mcp_enabled = not conf().get("unreal_mcp_enabled", False)
-            conf()["unreal_mcp_enabled"] = unreal_mcp_enabled
-            if unreal_mcp_enabled:
-                from bot.unreal.unreal_mcp_client import UnrealMCPClient
-                client = UnrealMCPClient()
-                is_ready = client.is_ready()
-                allowed = client.is_session_allowed(open_id)
-                tip_parts = []
-                if not is_ready:
-                    tip_parts.append("检测到本机 Unreal 编辑器尚未连接（请确认 Unreal 编辑器已启动且已开启 MCP 插件，默认端口 8000）")
-                if not allowed:
-                    tip_parts.append("当前用户不在 `unreal_mcp_allowed_users` 白名单中")
-                tip = f"\n\n💡 提示：{'; '.join(tip_parts)}" if tip_parts else ""
-                self.send_text(f"[INFO]\nUnreal MCP 服务已开启{tip}", open_id)
-                logger.info(f'[Lark] enable Unreal MCP, is_ready={is_ready}, allowed={allowed}, requester={open_id}')
-            else:
-                self.send_text("[INFO]\nUnreal MCP 服务已关闭", open_id)
-                logger.info(f'[Lark] disable Unreal MCP, requester={open_id}')
+            self._toggle_unreal_mcp(open_id, event_key)
 
     def handle_webhook_event(self):
         """Webhook event handler"""

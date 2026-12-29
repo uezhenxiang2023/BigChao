@@ -31,7 +31,6 @@
   "video_create_prefix": "",
   "kling_access_key": "",
   "kling_secret_key": "",
-  "kling_mcp_enabled": "",
   "kling_mcp_redirect_port": "",
   "script_breakdown_mcp_enabled": "",
   "script_breakdown_mcp_dir": "",

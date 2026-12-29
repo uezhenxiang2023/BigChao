@@ -13,6 +13,7 @@ from bot.mcp.provider import (
     safe_conf_get,
 )
 from bot.unreal.unreal_mcp_client import UnrealMCPClient
+from common.model_status import model_state
 from common.log import logger
 
 
@@ -28,9 +29,14 @@ class UnrealProvider(MCPProvider):
     _READ_IMAGE_TOOLS = {"readimagefile"}
 
     def enabled(self) -> bool:
-        return bool(safe_conf_get("unreal_mcp_enabled", False))
+        return any(
+            isinstance(state, dict) and state.get("unreal_mcp_enabled")
+            for state in model_state._model_states.values()
+        )
 
     async def ready(self, session_id: Optional[str] = None) -> bool:
+        if not session_id or not model_state.is_unreal_mcp_enabled(session_id):
+            return False
         if not UnrealMCPClient.is_session_allowed(session_id):
             logger.info(f"[UnrealMCP] 会话 {session_id} 不在 allowed_users 列表中，跳过 Unreal 工具")
             return False
