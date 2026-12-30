@@ -513,7 +513,7 @@ class Godcmd(Plugin):
                         elif enabled:
                             already_enabled = model_state.is_kling_mcp_enabled(user)
                             model_state.enable_kling_mcp(user)
-                            context = e_context.get("context")
+                            context = e_context["context"]
 
                             def notify_kling_auth(url):
                                 if context is not None:

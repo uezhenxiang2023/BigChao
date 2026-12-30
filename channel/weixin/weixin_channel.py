@@ -26,6 +26,7 @@ from common import const
 from common.expired_dict import ExpiredDict
 from common.log import logger
 from common.media_store import build_public_media_url
+from common.model_status import model_state
 from common.singleton import singleton
 from common.tmp_dir import get_response_dir
 from common.tmp_media_server import start_tmp_media_server
@@ -74,6 +75,8 @@ class WeixinChannel(ChatChannel):
     LOGIN_STATUS_WAITING = "waiting_scan"
     LOGIN_STATUS_SCANNED = "scanned"
     LOGIN_STATUS_OK = "logged_in"
+    _dreamina_auth_lock = threading.Lock()
+    _dreamina_auth_pending = set()
 
     def __init__(self, session_id=None):
         super().__init__()
@@ -629,6 +632,210 @@ class WeixinChannel(ChatChannel):
             logger.warning("[Weixin] Unsupported reply type=%s, fallback to text", reply_type)
             self._send_text(str(reply.content), receiver, context_token)
             logger.info("[Weixin] sendFallbackText=%s, receiver=%s", self._summarize_reply_content(reply.content), receiver)
+
+    def _send_dreamina_text(self, text: str, receiver: str) -> None:
+        context_token = self._get_context_token(receiver)
+        if not context_token:
+            logger.error(
+                "[Weixin] No context_token for Dreamina reply, receiver=%s",
+                receiver,
+            )
+            return
+        self._send_text(text, receiver, context_token)
+
+    def _send_kling_text(self, text: str, receiver: str) -> None:
+        context_token = self._get_context_token(receiver)
+        if not context_token:
+            logger.error(
+                "[Weixin] No context_token for Kling reply, receiver=%s",
+                receiver,
+            )
+            return
+        self._send_text(text, receiver, context_token)
+
+    def set_kling_mcp_enabled(self, open_id: str, enabled: bool, source: str = "command") -> None:
+        """Set Kling MCP availability for the current Weixin user."""
+        already_enabled = model_state.is_kling_mcp_enabled(open_id)
+        if not enabled:
+            model_state.disable_kling_mcp(open_id)
+            self._send_kling_text("[INFO]\n可灵 MCP 服务已关闭", open_id)
+            logger.info(
+                "[Weixin] disable Kling MCP, requester=%s, source=%s",
+                open_id,
+                source,
+            )
+            return
+
+        model_state.enable_kling_mcp(open_id)
+        from bot.kling.kling_mcp_auth import trigger_kling_auth_if_needed
+
+        def send_auth_msg(url: str):
+            self._send_kling_text(
+                "[INFO]\n可灵 MCP 服务已开启，等待账号授权。\n\n"
+                "【可灵 MCP 授权】请点击以下链接完成可灵账号授权：\n"
+                f"{url}\n\n"
+                "请直接在电脑端浏览器中打开上述链接完成授权。",
+                open_id,
+            )
+
+        auth_started = trigger_kling_auth_if_needed(
+            open_browser=False,
+            notify_channel_fn=send_auth_msg,
+        )
+        if auth_started:
+            self._send_kling_text(
+                "[INFO]\n可灵 MCP 服务已开启，正在等待账号授权。",
+                open_id,
+            )
+        else:
+            state_text = "已保持开启" if already_enabled else "已开启"
+            self._send_kling_text(
+                f"[INFO]\n可灵 MCP 服务{state_text}。",
+                open_id,
+            )
+        logger.info(
+            "[Weixin] enable Kling MCP, requester=%s, source=%s, auth_started=%s",
+            open_id,
+            source,
+            auth_started,
+        )
+
+    def set_dreamina_cli_enabled(self, open_id: str, enabled: bool, source: str = "command") -> None:
+        """Set Dreamina CLI availability for the current Weixin user."""
+        if not enabled:
+            model_state.disable_dreamina_cli(open_id)
+            self._send_dreamina_text("[INFO]\n即梦创作入口已关闭", open_id)
+            logger.info(
+                "[Weixin] disable Dreamina CLI, requester=%s, source=%s",
+                open_id,
+                source,
+            )
+            return
+
+        logger.info(
+            "[Weixin] enable Dreamina CLI, requester=%s, source=%s",
+            open_id,
+            source,
+        )
+        self._ensure_dreamina_cli_enabled(open_id, source)
+
+    def _ensure_dreamina_cli_enabled(self, open_id: str, source: str) -> None:
+        from bot.dreamina.dreamina_cli_client import (
+            DreaminaCliClient,
+            extract_challenge,
+            invocation_id,
+            safe_error_message,
+        )
+
+        client = DreaminaCliClient()
+        if not client.is_installed():
+            model_state.disable_dreamina_cli(open_id)
+            self._send_dreamina_text(
+                "[INFO]\n无法开启即梦创作入口：当前应用环境找不到 dreamina-canvas CLI。"
+                "请在运行应用的系统用户环境安装 CLI，或配置 dreamina_cli_path。",
+                open_id,
+            )
+            logger.warning(
+                "[Weixin] Dreamina CLI missing, requester=%s, source=%s",
+                open_id,
+                source,
+            )
+            return
+
+        model_state.enable_dreamina_cli(open_id)
+        with self._dreamina_auth_lock:
+            login_pending = client.profile in self._dreamina_auth_pending
+        if login_pending:
+            self._send_dreamina_text(
+                "[INFO]\n即梦创作入口已开启，账号授权正在等待完成。授权完成后直接发送画图或视频需求即可。",
+                open_id,
+            )
+            return
+
+        with self._dreamina_auth_lock:
+            already_pending = client.profile in self._dreamina_auth_pending
+            if not already_pending:
+                self._dreamina_auth_pending.add(client.profile)
+        if already_pending:
+            self._send_dreamina_text(
+                "[INFO]\n即梦创作入口已开启，CLI 状态检查或账号授权正在进行。",
+                open_id,
+            )
+            return
+
+        self._send_dreamina_text(
+            "[INFO]\n即梦创作入口已开启，正在检查 CLI 账号状态。图片或视频将由 Doubao 根据提示词自动选择。",
+            open_id,
+        )
+
+        def check_and_wait_for_authorization():
+            try:
+                account = client.auth_account()
+                if not account.is_error:
+                    self._send_dreamina_text(
+                        "[INFO]\n即梦账号已就绪。现在可以直接发送画图或视频需求。",
+                        open_id,
+                    )
+                    logger.info(
+                        "[Weixin] Dreamina CLI enabled, requester=%s, source=%s",
+                        open_id,
+                        source,
+                    )
+                    return
+
+                login = client.auth_login()
+                challenge = extract_challenge(login.payload)
+                if login.is_error or not challenge.get("device_code") or not challenge.get("authorization_url"):
+                    detail = safe_error_message(login.payload if login.payload else account.payload)
+                    self._send_dreamina_text(
+                        "[INFO]\n即梦创作入口已开启，但 CLI 授权暂不可用。"
+                        f"请稍后重试 #dreamina on；排查信息：{detail}",
+                        open_id,
+                    )
+                    logger.warning(
+                        "[Weixin] Dreamina CLI login could not start, requester=%s, invocation_id=%s",
+                        open_id,
+                        invocation_id(login.payload),
+                    )
+                    return
+
+                auth_lines = [
+                    "[INFO]",
+                    "请完成一次即梦账号授权：",
+                    challenge["authorization_url"],
+                ]
+                if challenge.get("user_code"):
+                    auth_lines.append(f"授权码：{challenge['user_code']}")
+                auth_lines.append("完成后应用会自动继续；授权期间无需重复发送 #dreamina。")
+                self._send_dreamina_text("\n".join(auth_lines), open_id)
+
+                result = client.auth_wait(challenge["device_code"], timeout="5m")
+                if result.is_error:
+                    message = "即梦账号授权未完成。请重试 #dreamina on。"
+                    call_id = invocation_id(result.payload)
+                    if call_id:
+                        message += f"\n排查编号：{call_id}"
+                else:
+                    message = "即梦账号授权完成。现在可以直接发送画图或视频需求，Doubao 会按提示词选择对应工具。"
+                self._send_dreamina_text(f"[INFO]\n{message}", open_id)
+            except Exception:
+                logger.exception(
+                    "[Weixin] Dreamina CLI auth wait failed, requester=%s",
+                    open_id,
+                )
+                self._send_dreamina_text(
+                    "[INFO]\n即梦账号授权等待失败，请重试 #dreamina on。",
+                    open_id,
+                )
+            finally:
+                with self._dreamina_auth_lock:
+                    self._dreamina_auth_pending.discard(client.profile)
+
+        threading.Thread(
+            target=check_and_wait_for_authorization,
+            name="WeixinDreaminaCliAuthCheck",
+            daemon=True,
+        ).start()
 
     @staticmethod
     def _summarize_reply_content(content, limit: int = 160) -> str:
