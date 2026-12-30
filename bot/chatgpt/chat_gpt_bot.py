@@ -42,7 +42,11 @@ class ChatGPTBot(Bot):
         self.sessions = _chatgpt_sessions
 
     def _should_use_responses_api(self, model: str) -> bool:
-        return self.use_responses_api or model in const.GPT54_LIST
+        return (
+            self.use_responses_api
+            or model in const.GPT54_LIST
+            or model in const.GPT6_LIST
+        )
 
     def _normalize_openai_base_url(self, base_url: str | None) -> str:
         normalized = str(base_url or "https://api.openai.com/v1").rstrip("/")

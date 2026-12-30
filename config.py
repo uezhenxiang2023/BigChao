@@ -13,7 +13,7 @@ from common.log import logger
 available_setting = {
     # openai api配置
     "openai_api_key": "",  # openai api key
-    # openai apibase，当use_azure_chatgpt为true时，需要设置对应的api base
+    # openai apibase，当调用第三方路由时，需要设置对应的api base
     "openai_api_base": "https://api.openai.com/v1",
     "proxy": "",  # openai使用的代理
     "openai_use_responses_api": False,  # ChatGPT 文本理解是否切换到 Responses API
