@@ -1,6 +1,7 @@
 # encoding:utf-8
 
 import base64
+import asyncio
 import json
 import os
 import time
@@ -104,6 +105,39 @@ class ChatGPTBot(Bot):
             if reply_content["completion_tokens"] > 0:
                 logger.info(f"[{self.Model_ID}] reply={reply_content['content']}, requester={session_id}")
                 self.sessions.session_reply(reply_content["content"], session_id, reply_content["total_tokens"])
+                media_info = reply_content.get("media_info")
+                function_response = reply_content.get("function_response")
+                if function_response:
+                    return Reply(ReplyType.FILE, {
+                        "reply_text": reply_content["content"],
+                        "function_response": function_response,
+                    })
+                if media_info and (media_info.get("image_urls") or media_info.get("image_paths")):
+                    images = (media_info.get("image_urls") or []) + (media_info.get("image_paths") or [])
+                    clean_reply = reply_content["content"]
+                    if media_info.get("source_model") == "Dreamina Canvas" and media_info.get("project_url"):
+                        canvas_link = f"画布：{media_info['project_url']}"
+                        if canvas_link not in clean_reply:
+                            clean_reply = f"{clean_reply}\n\n{canvas_link}".strip()
+                    return Reply(ReplyType.IMAGE_URL, {"images": images, "text": clean_reply})
+                if media_info and media_info.get("video_url"):
+                    return Reply(
+                        ReplyType.VIDEO_URL,
+                        (
+                            media_info.get("duration", 5),
+                            media_info["video_url"],
+                            reply_content["content"],
+                        ),
+                    )
+                if media_info and media_info.get("video_path"):
+                    return Reply(
+                        ReplyType.VIDEO_URL,
+                        (
+                            media_info.get("duration", 5),
+                            media_info["video_path"],
+                            reply_content["content"],
+                        ),
+                    )
                 return Reply(ReplyType.TEXT, reply_content["content"])
 
             logger.debug("[{}] reply {} used 0 tokens.".format(self.Model_ID, reply_content))
@@ -134,12 +168,16 @@ class ChatGPTBot(Bot):
             messages = session.messages
             if self._should_use_responses_api(args["model"]):
                 try:
-                    response = self._create_response(session, messages, args)
+                    response, media_info, function_response = asyncio.run(
+                        self._run_mcp_chat(session_id, session, messages, args)
+                    )
                     normalized_response = self._normalize_response_payload(response)
                     return {
                         "total_tokens": self._extract_response_total_tokens(normalized_response),
                         "completion_tokens": self._extract_response_output_tokens(normalized_response),
                         "content": self._extract_response_text(normalized_response),
+                        "media_info": media_info,
+                        "function_response": function_response,
                     }
                 except openai.NotFoundError as e:
                     logger.warning(
@@ -200,7 +238,14 @@ class ChatGPTBot(Bot):
             else:
                 return result
 
-    def _create_response(self, session: ChatGPTSession, messages: list, args: dict):
+    def _create_response(
+        self,
+        session: ChatGPTSession,
+        messages: list,
+        args: dict,
+        tools=None,
+        instructions=None,
+    ):
         request_kwargs = {
             "model": args["model"],
             "input": self._to_response_input(messages),
@@ -212,6 +257,11 @@ class ChatGPTBot(Bot):
         max_output_tokens = args.get("max_tokens")
         if max_output_tokens is not None:
             request_kwargs["max_output_tokens"] = max_output_tokens
+        if tools:
+            request_kwargs["tools"] = tools
+            request_kwargs["tool_choice"] = "auto"
+        if instructions:
+            request_kwargs["instructions"] = instructions
 
         logger.info(
             "[{}] call Responses API, base_url={}, use_config_flag={}, stream={}, session_previous_response_id={}, remote_history_outdated={}".format(
@@ -240,6 +290,7 @@ class ChatGPTBot(Bot):
                     f"previous_response_id={getattr(response, 'previous_response_id', None)}"
                 )
                 return response
+
             except Exception as e:
                 logger.warning(
                     "[{}] Responses API continuation failed, fallback to local history replay: {}".format(
@@ -262,6 +313,222 @@ class ChatGPTBot(Bot):
             f"previous_response_id={getattr(response, 'previous_response_id', None)}"
         )
         return response
+
+    async def _run_mcp_chat(self, session_id, session, messages, args):
+        from bot.mcp.hub import mcp_hub
+
+        context = {
+            "session_id": session_id,
+            "messages": messages,
+        }
+        async with mcp_hub.session(session_id=session_id, context=context) as mcp:
+            if not mcp.has_tools:
+                logger.info(f"[{self.Model_ID}] 无可用 MCP 工具，回退为普通会话")
+                return self._create_response(session, messages, args), None, None
+
+            tools = [
+                {
+                    "type": "function",
+                    "name": tool["name"],
+                    "description": tool["description"],
+                    "parameters": tool["input_schema"],
+                }
+                for tool in mcp.tool_definitions
+            ]
+            instructions = mcp.instructions or None
+            max_rounds = mcp.max_tool_rounds
+            stateless_input = self._to_response_input(messages)
+            use_stateless_continuation = False
+            response = self._create_response(
+                session,
+                messages,
+                args,
+                tools=tools,
+                instructions=instructions,
+            )
+
+            for round_idx in range(max_rounds):
+                output_items = self._get_attr_or_key(response, "output", []) or []
+                tool_calls = [
+                    item
+                    for item in output_items
+                    if self._get_attr_or_key(item, "type") == "function_call"
+                ]
+                if not tool_calls:
+                    media_info = await mcp.finalize()
+                    captured_image_paths = []
+                    image_sources = []
+                    for state_key, source_label in (
+                        ("blender_image_paths", "Blender MCP"),
+                        ("unreal_image_paths", "Unreal MCP"),
+                    ):
+                        paths = mcp.state.get(state_key) or []
+                        if paths:
+                            captured_image_paths.extend(
+                                path for path in paths if path not in captured_image_paths
+                            )
+                            image_sources.append(source_label)
+                    if captured_image_paths:
+                        if not isinstance(media_info, dict):
+                            media_info = {}
+                        media_info["image_paths"] = captured_image_paths
+                        media_info.setdefault(
+                            "source_model",
+                            image_sources[0] if len(image_sources) == 1 else " + ".join(image_sources),
+                        )
+                    return response, media_info, mcp.state.get("function_response")
+
+                response_id = self._get_attr_or_key(response, "id")
+                if not use_stateless_continuation and not response_id:
+                    raise RuntimeError("GPT Responses API 工具调用响应缺少 response id")
+
+                tool_outputs = []
+                for tool_call in tool_calls:
+                    tool_name = self._get_attr_or_key(tool_call, "name")
+                    call_id = self._get_attr_or_key(tool_call, "call_id")
+                    raw_arguments = self._get_attr_or_key(tool_call, "arguments", "{}")
+                    if not call_id:
+                        raise RuntimeError(f"GPT 工具调用缺少 call_id: {tool_name}")
+                    try:
+                        arguments = (
+                            json.loads(raw_arguments)
+                            if isinstance(raw_arguments, str)
+                            else raw_arguments
+                        )
+                    except json.JSONDecodeError as error:
+                        raise ValueError(f"GPT 工具参数不是有效 JSON：{tool_name}") from error
+                    if not isinstance(arguments, dict):
+                        raise ValueError(f"GPT 工具参数必须是 JSON 对象：{tool_name}")
+
+                    serialized_res, is_error = await mcp.call_tool(tool_name, arguments)
+                    tool_outputs.append({
+                        "type": "function_call_output",
+                        "call_id": call_id,
+                        "output": serialized_res,
+                    })
+
+                serialized_output_items = self._serialize_response_output_for_input(output_items)
+                stateless_input.extend(serialized_output_items)
+                stateless_input.extend(tool_outputs)
+
+                base_request_kwargs = {
+                    "model": args["model"],
+                    "tools": tools,
+                    "tool_choice": "auto",
+                }
+                if instructions:
+                    base_request_kwargs["instructions"] = instructions
+                max_output_tokens = args.get("max_tokens")
+                if max_output_tokens is not None:
+                    base_request_kwargs["max_output_tokens"] = max_output_tokens
+
+                if use_stateless_continuation:
+                    request_kwargs = {
+                        **base_request_kwargs,
+                        "store": False,
+                        "input": stateless_input,
+                    }
+                    response = self.client.responses.create(**request_kwargs)
+                else:
+                    request_kwargs = {
+                        **base_request_kwargs,
+                        "store": True,
+                        "previous_response_id": response_id,
+                        "input": tool_outputs,
+                    }
+                    try:
+                        response = self.client.responses.create(**request_kwargs)
+                    except Exception as e:
+                        if not self._is_missing_previous_response_error(e):
+                            raise
+                        logger.warning(
+                            f"[{self.Model_ID}] Responses API tool continuation failed for "
+                            f"previous_response_id={response_id}, fallback to stateless input replay: {e}"
+                        )
+                        use_stateless_continuation = True
+                        session.previous_response_id = None
+                        session.remote_history_outdated = True
+                        stateless_request_kwargs = {
+                            **base_request_kwargs,
+                            "store": False,
+                            "input": stateless_input,
+                        }
+                        response = self.client.responses.create(**stateless_request_kwargs)
+
+            raise RuntimeError(f"MCP 工具调用超过最大轮次（{max_rounds}）")
+
+    def _is_missing_previous_response_error(self, error: Exception) -> bool:
+        error_text = str(error).lower()
+        return (
+            ("previous response" in error_text or "previous_response_id" in error_text)
+            and "not found" in error_text
+        )
+
+    def _serialize_response_output_for_input(self, output_items) -> list:
+        serialized_items = []
+        for item in output_items or []:
+            serialized = self._serialize_response_output_item(item)
+            if serialized is not None:
+                serialized_items.append(serialized)
+        return serialized_items
+
+    def _serialize_response_output_item(self, item):
+        item_type = self._get_attr_or_key(item, "type")
+        if item_type == "function_call":
+            call_id = self._get_attr_or_key(item, "call_id")
+            name = self._get_attr_or_key(item, "name")
+            raw_arguments = self._get_attr_or_key(item, "arguments", "{}")
+            if not call_id or not name:
+                return None
+            if isinstance(raw_arguments, str):
+                arguments = raw_arguments
+            else:
+                arguments = json.dumps(raw_arguments, ensure_ascii=False)
+            return {
+                "type": "function_call",
+                "call_id": call_id,
+                "name": name,
+                "arguments": arguments,
+            }
+
+        if item_type == "message":
+            role = self._get_attr_or_key(item, "role", "assistant")
+            content = self._get_attr_or_key(item, "content")
+            if content is None:
+                return None
+            if hasattr(content, "model_dump"):
+                content = content.model_dump(exclude_none=True)
+            elif isinstance(content, list):
+                content = [
+                    block.model_dump(exclude_none=True) if hasattr(block, "model_dump") else block
+                    for block in content
+                ]
+            return {
+                "type": "message",
+                "role": role,
+                "content": content,
+            }
+
+        if item_type == "reasoning":
+            encrypted_content = self._get_attr_or_key(item, "encrypted_content")
+            if not encrypted_content:
+                return None
+            reasoning_item = {
+                "type": "reasoning",
+                "encrypted_content": encrypted_content,
+            }
+            summary = self._get_attr_or_key(item, "summary")
+            if summary is not None:
+                if isinstance(summary, list):
+                    reasoning_item["summary"] = [
+                        entry.model_dump(exclude_none=True) if hasattr(entry, "model_dump") else entry
+                        for entry in summary
+                    ]
+                else:
+                    reasoning_item["summary"] = summary
+            return reasoning_item
+
+        return None
 
     def _to_response_input(self, messages: list):
         response_input = []
