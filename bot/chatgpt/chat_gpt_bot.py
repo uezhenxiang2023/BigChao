@@ -103,18 +103,27 @@ class ChatGPTBot(Bot):
             if reply_content["completion_tokens"] == 0 and len(reply_content["content"]) > 0:
                 return Reply(ReplyType.ERROR, reply_content["content"])
             if reply_content["completion_tokens"] > 0:
-                logger.info(f"[{self.Model_ID}] reply={reply_content['content']}, requester={session_id}")
-                self.sessions.session_reply(reply_content["content"], session_id, reply_content["total_tokens"])
                 media_info = reply_content.get("media_info")
+                reply_text = reply_content["content"]
+                if (
+                    (media_info and media_info.get("image_paths"))
+                    or model_state.is_blender_mcp_enabled(session_id)
+                    or model_state.is_unreal_mcp_enabled(session_id)
+                ):
+                    from bot.mcp.hub import MCPHub
+
+                    reply_text = MCPHub.strip_local_file_paths(reply_text)
+                logger.info(f"[{self.Model_ID}] reply={reply_text}, requester={session_id}")
+                self.sessions.session_reply(reply_text, session_id, reply_content["total_tokens"])
                 function_response = reply_content.get("function_response")
                 if function_response:
                     return Reply(ReplyType.FILE, {
-                        "reply_text": reply_content["content"],
+                        "reply_text": reply_text,
                         "function_response": function_response,
                     })
                 if media_info and (media_info.get("image_urls") or media_info.get("image_paths")):
                     images = (media_info.get("image_urls") or []) + (media_info.get("image_paths") or [])
-                    clean_reply = reply_content["content"]
+                    clean_reply = reply_text
                     if media_info.get("source_model") == "Dreamina Canvas" and media_info.get("project_url"):
                         canvas_link = f"画布：{media_info['project_url']}"
                         if canvas_link not in clean_reply:
@@ -126,7 +135,7 @@ class ChatGPTBot(Bot):
                         (
                             media_info.get("duration", 5),
                             media_info["video_url"],
-                            reply_content["content"],
+                            reply_text,
                         ),
                     )
                 if media_info and media_info.get("video_path"):
@@ -135,10 +144,10 @@ class ChatGPTBot(Bot):
                         (
                             media_info.get("duration", 5),
                             media_info["video_path"],
-                            reply_content["content"],
+                            reply_text,
                         ),
                     )
-                return Reply(ReplyType.TEXT, reply_content["content"])
+                return Reply(ReplyType.TEXT, reply_text)
 
             logger.debug("[{}] reply {} used 0 tokens.".format(self.Model_ID, reply_content))
             return Reply(ReplyType.ERROR, reply_content["content"])

@@ -160,6 +160,42 @@ def extract_image_paths_from_result(
     return list(dict.fromkeys(paths))
 
 
+def _resolve_existing_local_path(path: str, min_mtime: Optional[float] = None) -> str:
+    """在 Windows 下对无盘符根路径（如 \\tmp\\a.png）跨盘符回退查找真实文件，并优先匹配满足 min_mtime 的副本。"""
+    if not path:
+        return ""
+    if os.name == "nt" and path.startswith("\\") and not path.startswith("\\\\"):
+        candidates: List[str] = []
+        seen_drives = set()
+        cwd_drive = os.path.splitdrive(os.getcwd())[0].rstrip("\\/")
+        system_drive = os.environ.get("SystemDrive", "C:").rstrip("\\/")
+        drive_list: List[str] = [cwd_drive, system_drive]
+        if hasattr(os, "listdrives"):
+            drive_list.extend(d.rstrip("\\/") for d in os.listdrives())
+        for drive in drive_list:
+            if not drive or drive.upper() in seen_drives:
+                continue
+            seen_drives.add(drive.upper())
+            candidates.append(f"{drive}{path}")
+
+        fallback_first = ""
+        for candidate in candidates:
+            if not os.path.isfile(candidate):
+                continue
+            if min_mtime is None:
+                return candidate
+            try:
+                if os.path.getmtime(candidate) >= min_mtime:
+                    return candidate
+            except OSError:
+                continue
+            if not fallback_first:
+                fallback_first = candidate
+        if fallback_first:
+            return fallback_first
+    return path
+
+
 def preserve_local_image(
     source_path: str,
     prefix: str,
@@ -170,21 +206,22 @@ def preserve_local_image(
 ) -> Tuple[Optional[str], Optional[str]]:
     """校验并复制本地图片到当前用户 response 目录，返回 (target_path, skip_reason)。"""
     normalized_source = normalize_local_image_path(source_path)
-    if not normalized_source or not os.path.isfile(normalized_source):
+    resolved_source = _resolve_existing_local_path(normalized_source, min_mtime=min_mtime)
+    if not resolved_source or not os.path.isfile(resolved_source):
         return None, "file_not_found"
 
-    source_key = os.path.normcase(os.path.abspath(normalized_source))
+    source_key = os.path.normcase(os.path.abspath(resolved_source))
     captured_sources = state.setdefault("_captured_image_sources", set())
     if source_key in captured_sources:
         return None, "duplicate_source"
 
-    extension = os.path.splitext(normalized_source)[1].lower()
+    extension = os.path.splitext(resolved_source)[1].lower()
     if extension not in SUPPORTED_IMAGE_EXTENSIONS:
         return None, f"unsupported_extension:{extension}"
 
     if min_mtime is not None:
         try:
-            mtime = os.path.getmtime(normalized_source)
+            mtime = os.path.getmtime(resolved_source)
         except OSError:
             return None, "stat_failed"
         if mtime < min_mtime:
@@ -193,7 +230,7 @@ def preserve_local_image(
     user_id = (context or {}).get("session_id") or "unknown"
     response_dir = get_response_dir(conf().get("channel_type", "feishu"), user_id)
     target_path = os.path.join(response_dir, f"{prefix}_{uuid.uuid4().hex}{extension}")
-    shutil.copy2(normalized_source, target_path)
+    shutil.copy2(resolved_source, target_path)
 
     captured_sources.add(source_key)
     image_paths = state.setdefault(state_key, [])

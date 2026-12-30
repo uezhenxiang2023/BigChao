@@ -700,6 +700,51 @@ class WeixinChannel(ChatChannel):
             auth_started,
         )
 
+    def _send_unreal_text(self, text: str, receiver: str) -> None:
+        context_token = self._get_context_token(receiver)
+        if not context_token:
+            logger.error(
+                "[Weixin] No context_token for Unreal reply, receiver=%s",
+                receiver,
+            )
+            return
+        self._send_text(text, receiver, context_token)
+
+    def set_unreal_mcp_enabled(self, open_id: str, enabled: bool, source: str = "command") -> None:
+        """Set Unreal MCP availability for the current Weixin user with port and allowlist checks."""
+        if not enabled:
+            model_state.disable_unreal_mcp(open_id)
+            self._send_unreal_text("[INFO]\nUnreal MCP 服务已关闭", open_id)
+            logger.info(
+                "[Weixin] disable Unreal MCP, requester=%s, source=%s",
+                open_id,
+                source,
+            )
+            return
+
+        model_state.enable_unreal_mcp(open_id)
+        from bot.unreal.unreal_mcp_client import UnrealMCPClient
+
+        client = UnrealMCPClient()
+        is_ready = client.is_ready()
+        allowed = client.is_session_allowed(open_id)
+        tip_parts = []
+        if not is_ready:
+            tip_parts.append(
+                "检测到本机 Unreal 编辑器尚未连接（请确认 Unreal 编辑器已启动且已开启 MCP 插件，默认端口 8000）"
+            )
+        if not allowed:
+            tip_parts.append("当前用户不在 `unreal_mcp_allowed_users` 白名单中")
+        tip = f"\n\n💡 提示：{'; '.join(tip_parts)}" if tip_parts else ""
+        self._send_unreal_text(f"[INFO]\nUnreal MCP 服务已开启{tip}", open_id)
+        logger.info(
+            "[Weixin] enable Unreal MCP, is_ready=%s, allowed=%s, requester=%s, source=%s",
+            is_ready,
+            allowed,
+            open_id,
+            source,
+        )
+
     def set_dreamina_cli_enabled(self, open_id: str, enabled: bool, source: str = "command") -> None:
         """Set Dreamina CLI availability for the current Weixin user."""
         if not enabled:

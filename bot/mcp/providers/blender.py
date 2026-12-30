@@ -175,7 +175,8 @@ class BlenderProvider(MCPProvider):
             "可以使用 execute_blender_code 运行 Python 脚本来实现 3D 建模、渲染与场景修改自动化。\n"
             "当用户要求渲染、预览或把图片发给他看时：\n"
             "1. 优先使用 render_viewport_to_path 输出图片；如果必须通过 execute_blender_code 渲染，"
-            "请将最终图片写入临时目录并在 result[\"output\"] 中返回该文件的绝对路径。\n"
+            "在 Windows 下不要使用 `/tmp/...`，请使用 `os.path.join(tempfile.gettempdir(), ...)` 生成带盘符的完整绝对路径，"
+            "并在 result[\"output\"] 中返回该路径。\n"
             "2. 系统会自动把渲染出的图片发送给用户，最终回复中不要输出任何本机绝对路径（如 C:\\...、/tmp/...）。\n"
             "3. 回复文本会先于图片发送，不要假设用户能看到你的 Blender 窗口，也不要使用👆等与发送顺序相反的指代。\n"
         )
