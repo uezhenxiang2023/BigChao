@@ -345,7 +345,7 @@ class FeiShuChanel(ChatChannel):
             return
 
         self.send_text(
-            "[INFO]\n即梦创作入口已开启，正在检查 CLI 账号状态。图片或视频将由 Doubao 根据提示词自动选择。",
+            "[INFO]\n即梦创作入口已开启，正在检查 CLI 账号状态。",
             open_id,
         )
 
