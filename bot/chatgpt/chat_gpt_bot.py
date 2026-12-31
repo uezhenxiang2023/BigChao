@@ -214,6 +214,9 @@ class ChatGPTBot(Bot):
                 "content": response.choices[0].message.content,
             }
         except Exception as e:
+            from bot.mcp.hub import MCPHub
+
+            e = MCPHub.unwrap_exception_group(e)
             need_retry = retry_count < 2
             result = {"completion_tokens": 0, "content": "我现在有点累了，等会再来吧"}
             if is_openai_rate_limit_error(e):
@@ -387,6 +390,9 @@ class ChatGPTBot(Bot):
                         )
                     return response, media_info, mcp.state.get("function_response")
 
+                logger.info(
+                    f"[{self.Model_ID}] MCP round {round_idx + 1}/{max_rounds}, tool_calls={len(tool_calls)}"
+                )
                 response_id = self._get_attr_or_key(response, "id")
                 if not use_stateless_continuation and not response_id:
                     raise RuntimeError("GPT Responses API 工具调用响应缺少 response id")

@@ -254,6 +254,14 @@ class MCPHub:
                         logger.warning(f"[MCPHub] 释放 Provider 锁失败: {e}")
 
     @staticmethod
+    def unwrap_exception_group(exc: BaseException) -> BaseException:
+        """递归解包 anyio TaskGroup 产生的单子异常 ExceptionGroup，便于识别与记录真实根因。"""
+        current = exc
+        while isinstance(current, BaseExceptionGroup) and len(current.exceptions) == 1:
+            current = current.exceptions[0]
+        return current
+
+    @staticmethod
     def strip_local_file_paths(reply_content: str) -> str:
         """Remove machine-local file paths from a user-facing media reply."""
         if not isinstance(reply_content, str):

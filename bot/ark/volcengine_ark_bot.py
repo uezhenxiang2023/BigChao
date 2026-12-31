@@ -349,8 +349,11 @@ class VolcengineArkBot(Bot):
             return Reply(ReplyType.TEXT, reply_text)
 
         except Exception as e:
-            logger.error(f"[{self.Model_ID}] fetch reply error, {e}")
-            return Reply(ReplyType.ERROR, self._format_ark_error_message(e))
+            from bot.mcp.hub import MCPHub
+
+            root_error = MCPHub.unwrap_exception_group(e)
+            logger.error(f"[{self.Model_ID}] fetch reply error, {root_error}", exc_info=root_error)
+            return Reply(ReplyType.ERROR, self._format_ark_error_message(root_error))
 
     def _add_pending_video_input(self, current_query, video_url):
         if not video_url:
@@ -483,6 +486,9 @@ class VolcengineArkBot(Bot):
                     mcp_file_response = mcp.state.get("function_response")
                     return response, captured_video, mcp_file_response
 
+                logger.info(
+                    f"[{self.Model_ID}] MCP round {round_idx + 1}/{max_rounds}, tool_calls={len(tool_calls)}"
+                )
                 response_id = self._get_attr_or_key(response, "id")
                 if not response_id:
                     raise RuntimeError("Ark Responses API 工具调用响应缺少 response id")
