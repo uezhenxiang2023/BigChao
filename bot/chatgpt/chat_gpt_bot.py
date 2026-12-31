@@ -197,16 +197,20 @@ class ChatGPTBot(Bot):
                     session.previous_response_id = None
                     session.remote_history_outdated = True
                 except openai.APIError as e:
+                    session.previous_response_id = None
+                    session.remote_history_outdated = True
                     if "404" in str(e):
                         logger.warning(
                             "[{}] Responses API returned 404, fallback to Chat Completions: {}".format(
                                 self.Model_ID, e
                             )
                         )
-                        session.previous_response_id = None
-                        session.remote_history_outdated = True
                     else:
                         raise
+                except Exception:
+                    session.previous_response_id = None
+                    session.remote_history_outdated = True
+                    raise
             response = self.client.chat.completions.create(messages=messages, **args)
             return {
                 "total_tokens": response.usage.total_tokens,
@@ -264,7 +268,11 @@ class ChatGPTBot(Bot):
             "store": True,
         }
         temperature = args.get("temperature")
-        if temperature is not None and args["model"] not in const.GPT54_LIST:
+        if (
+            temperature is not None
+            and args["model"] not in const.GPT54_LIST
+            and args["model"] not in const.GPT6_LIST
+        ):
             request_kwargs["temperature"] = temperature
         max_output_tokens = args.get("max_tokens")
         if max_output_tokens is not None:
@@ -476,7 +484,10 @@ class ChatGPTBot(Bot):
         error_text = str(error).lower()
         return (
             ("previous response" in error_text or "previous_response_id" in error_text)
-            and "not found" in error_text
+            and any(
+                keyword in error_text
+                for keyword in ("not found", "not persisted", "cannot be continued")
+            )
         )
 
     def _serialize_response_output_for_input(self, output_items) -> list:
