@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 import httpx
-from anthropic import Anthropic, APITimeoutError
+from anthropic import Anthropic, APITimeoutError, Timeout
 from bot.bot import Bot
 from bot.claude.claude_ai_session import ClaudeAiSession
 from bot.session_manager import SessionManager
@@ -31,7 +31,7 @@ class ClaudeAIBot(Bot):
         super().__init__()
         connect_timeout = float(conf().get("anthropic_connect_timeout") or 15.0)
         read_timeout = float(conf().get("anthropic_timeout") or 300.0)
-        client_timeout = httpx.Timeout(timeout=read_timeout, connect=connect_timeout)
+        client_timeout = Timeout(timeout=read_timeout, connect=connect_timeout)
         self.client = Anthropic(
             api_key=conf().get("anthropic_api_key"),
             base_url=conf().get("anthropic_base_url"),
@@ -141,7 +141,6 @@ class ClaudeAIBot(Bot):
             create_kwargs = dict(
                 model=self.model,
                 max_tokens=max_tokens,
-                temperature=0.0,
                 system=current_system,
                 messages=claude_message
             )
@@ -237,9 +236,17 @@ class ClaudeAIBot(Bot):
     def _chat_with_mcp(self, create_kwargs, session_id, current_content=None, is_printing=False):
         """通过 MCPHub 在一条 Claude 消息内执行完整的 MCP 工具调用循环。"""
         try:
-            reply_content, output_tokens, video_info, file_response = asyncio.run(
+            reply_content, output_tokens, media_info, file_response = asyncio.run(
                 self._run_mcp_chat(create_kwargs, session_id, current_content, is_printing=is_printing)
             )
+            if (
+                (media_info and media_info.get("image_paths"))
+                or model_state.is_blender_mcp_enabled(session_id)
+                or model_state.is_unreal_mcp_enabled(session_id)
+            ):
+                from bot.mcp.hub import MCPHub
+
+                reply_content = MCPHub.strip_local_file_paths(reply_content)
             self.sessions.session_reply(reply_content, session_id, output_tokens)
             logger.info(
                 f"[{self.Model_ID}] MCP reply={reply_content}, "
@@ -249,9 +256,18 @@ class ClaudeAIBot(Bot):
             if is_printing:
                 tool_state.toggle_printing(session_id)
 
-            if video_info and video_info.get("video_url"):
-                video_url = video_info["video_url"]
-                duration = video_info.get("duration", 5)
+            if media_info and (media_info.get("image_urls") or media_info.get("image_paths")):
+                images = (media_info.get("image_urls") or []) + (media_info.get("image_paths") or [])
+                clean_reply = reply_content
+                if media_info.get("source_model") == "Dreamina Canvas" and media_info.get("project_url"):
+                    canvas_link = f"画布：{media_info['project_url']}"
+                    if canvas_link not in clean_reply:
+                        clean_reply = f"{clean_reply}\n\n{canvas_link}".strip()
+                return Reply(ReplyType.IMAGE_URL, {"images": images, "text": clean_reply})
+
+            if media_info and media_info.get("video_url"):
+                video_url = media_info["video_url"]
+                duration = media_info.get("duration", 5)
                 from bot.mcp.hub import MCPHub
                 clean_reply_content = MCPHub.strip_media_links(reply_content)
                 return Reply(ReplyType.VIDEO_URL, (duration, video_url, clean_reply_content))
@@ -307,12 +323,35 @@ class ClaudeAIBot(Bot):
                 ]
 
                 if not tool_uses:
-                    captured_video = await mcp.finalize()
+                    media_info = await mcp.finalize()
+                    captured_image_paths = []
+                    image_sources = []
+                    for state_key, source_label in (
+                        ("blender_image_paths", "Blender MCP"),
+                        ("unreal_image_paths", "Unreal MCP"),
+                    ):
+                        paths = mcp.state.get(state_key) or []
+                        if paths:
+                            captured_image_paths.extend(
+                                path for path in paths if path not in captured_image_paths
+                            )
+                            image_sources.append(source_label)
+                    if captured_image_paths:
+                        if not isinstance(media_info, dict):
+                            media_info = {}
+                        media_info["image_paths"] = captured_image_paths
+                        media_info.setdefault(
+                            "source_model",
+                            image_sources[0] if len(image_sources) == 1 else " + ".join(image_sources),
+                        )
                     final_text = self._extract_claude_text(response_blocks)
                     output_tokens = response.usage.output_tokens
                     file_response = mcp.state.get("function_response")
-                    return final_text, output_tokens, captured_video, file_response
+                    return final_text, output_tokens, media_info, file_response
 
+                logger.info(
+                    f"[{self.Model_ID}] MCP round {round_idx + 1}/{max_rounds}, tool_calls={len(tool_uses)}"
+                )
                 messages.append({"role": "assistant", "content": response_blocks})
                 tool_results = []
                 for tool_use in tool_uses:
