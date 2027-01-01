@@ -38,7 +38,7 @@ class Bridge(object):
             self.btype["chat"] = const.GEMINI
         if self.model_type in [const.OPEN_AI_ASSISTANT]:
             self.btype["chat"] = const.OPEN_AI_ASSISTANT
-        if self.model_type in const.DOUAO:
+        if self.model_type in const.DOUAO or self.model_type in const.DEEPSEEK_LIST:
             self.btype["chat"] = const.ARK
         if self.model_type in const.GROK_LIST:
             self.btype["chat"] = const.GROK
